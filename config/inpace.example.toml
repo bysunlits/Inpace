@@ -1,0 +1,31 @@
+# Inpace Server Example Configuration
+listen = "127.0.0.1:18090"
+database = "/var/lib/inpace/inpace.db"
+timezone = "Asia/Shanghai"
+
+# Optional: directory of built static frontend files (e.g. apps/client/dist).
+# Leave commented out to run as pure API/SSE service until UI is added.
+# static_dir = "/var/lib/inpace/web"
+
+# Optional extra CORS origins (Tauri Android & localhost dev origins are enabled by default).
+cors_origins = []
+
+[auth]
+# Prefer setting INPACE_API_TOKEN via secrets.env instead of committing secrets here.
+# token = "replace-with-strong-random-token"
+secure_cookie = true
+cookie_ttl_secs = 2592000
+allow_unauthenticated = false
+
+[calendar.aumn_cal]
+enabled = false
+base_url = "http://127.0.0.1:18082"
+# Prefer setting INPACE_AUMN_CAL_TOKEN via secrets.env (use aumn-cal human token for writeback).
+# token = "replace-with-aumn-cal-human-token"
+poll_fallback_secs = 300
+
+[backup]
+enabled = true
+dir = "/var/lib/inpace/backups"
+interval_hours = 24
+retain = 14

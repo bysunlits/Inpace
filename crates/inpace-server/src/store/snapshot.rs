@@ -1,0 +1,216 @@
+use crate::{
+    db,
+    error::Result,
+    store::{checklists, goals, intervals, notes, repeatings, settings, shortcuts, tasks},
+};
+use inpace_core::{
+    api::{
+        ActiveIntervalView, BuiltinContainersView, SnapshotResponse, StatsResponse,
+        TargetStatsEntry, TimelineResponse,
+    },
+    model::{TaskPlacement, TaskQueue, TaskSource, TaskStatus},
+    rules, time, timer,
+};
+use rusqlite::Connection;
+
+/// Builds the full authoritative live snapshot for thin clients.
+pub fn build_snapshot(conn: &Connection, now_ms: i64) -> Result<SnapshotResponse> {
+    let state_version = db::read_state_version(conn)?;
+    let cfg = settings::load_settings(conn)?;
+    let tz = time::parse_timezone(&cfg.timezone)?;
+    let logical_day = time::logical_date(now_ms, &tz, cfg.day_start_offset_seconds)?;
+    let (day_start_ms, day_end_ms) =
+        time::logical_day_bounds(logical_day, &tz, cfg.day_start_offset_seconds)?;
+
+    let active_interval = intervals::get_active(conn)?;
+    let projected = timer::project_timer(
+        active_interval.time_ms,
+        now_ms,
+        &active_interval.timer_state,
+    );
+    let active = ActiveIntervalView {
+        interval: active_interval,
+        projected,
+    };
+
+    let day_spans = intervals::spans_in_range(conn, day_start_ms, day_end_ms, now_ms)?;
+    let day_usage = rules::aggregate_usage(&day_spans, day_start_ms, day_end_ms);
+    let lifetime_tasks = intervals::task_lifetime_tracked_secs(conn, now_ms)?;
+
+    let builtin = BuiltinContainersView {
+        free_time_secs_today: (day_usage.free_time.duration_ms.max(0) / 1000) as u64,
+        small_tasks_secs_today: (day_usage.small_tasks.duration_ms.max(0) / 1000) as u64,
+        break_secs_today: (day_usage.break_time.duration_ms.max(0) / 1000) as u64,
+    };
+
+    let goal_views = goals::list_views(conn, now_ms)?;
+    let all_tasks = tasks::list_all(conn)?;
+    let mut home_tasks = Vec::new();
+    let mut small_tasks = Vec::new();
+    let mut other_tasks = Vec::new();
+
+    for task in all_tasks {
+        let view = tasks::build_task_view(conn, task, &day_usage.tasks, &lifetime_tasks);
+        let is_active_today = view.task.status == TaskStatus::Open
+            && (matches!(view.task.source, TaskSource::Calendar { .. })
+                || matches!(view.task.queue, TaskQueue::Today));
+        if is_active_today {
+            match view.placement {
+                TaskPlacement::Home => home_tasks.push(view),
+                TaskPlacement::SmallTasks => small_tasks.push(view),
+            }
+        } else {
+            other_tasks.push(view);
+        }
+    }
+
+    Ok(SnapshotResponse {
+        state_version,
+        server_now_ms: now_ms,
+        logical_date: logical_day.to_string(),
+        day_start_ms,
+        day_end_ms,
+        active,
+        builtin,
+        goals: goal_views,
+        home_tasks,
+        small_tasks,
+        other_tasks,
+        calendar_markers: tasks::list_calendar_markers(conn)?,
+        checklists: checklists::list_all_views(conn)?,
+        repeatings: repeatings::list_all(conn)?,
+        shortcuts: shortcuts::list_all(conn)?,
+        note_folders: notes::list_folders(conn)?,
+        notes: notes::list_notes(conn, None)?,
+        settings: cfg,
+    })
+}
+
+pub fn build_timeline(
+    conn: &Connection,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<TimelineResponse> {
+    let state_version = db::read_state_version(conn)?;
+    let (from, to) = resolve_range(conn, from_ms, to_ms, now_ms)?;
+    let spans = intervals::spans_in_range(conn, from, to, now_ms)?;
+    Ok(TimelineResponse {
+        state_version,
+        server_now_ms: now_ms,
+        from_ms: from,
+        to_ms: to,
+        spans,
+    })
+}
+
+pub fn build_stats(
+    conn: &Connection,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<StatsResponse> {
+    let state_version = db::read_state_version(conn)?;
+    let (from, to) = resolve_range(conn, from_ms, to_ms, now_ms)?;
+    let spans = intervals::spans_in_range(conn, from, to, now_ms)?;
+    let usage = rules::aggregate_usage(&spans, from, to);
+
+    let mut entries = Vec::new();
+    let mut total_tracked_secs = 0u64;
+
+    for (goal_id, u) in usage.goals {
+        let secs = (u.duration_ms.max(0) / 1000) as u64;
+        total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        entries.push(TargetStatsEntry {
+            target_kind: "goal".to_owned(),
+            target_id: Some(goal_id.0),
+            duration_secs: secs,
+            launch_count: u.launch_count,
+        });
+    }
+    for (task_id, u) in usage.tasks {
+        let secs = (u.duration_ms.max(0) / 1000) as u64;
+        total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        entries.push(TargetStatsEntry {
+            target_kind: "task".to_owned(),
+            target_id: Some(task_id.0),
+            duration_secs: secs,
+            launch_count: u.launch_count,
+        });
+    }
+    if usage.small_tasks.duration_ms > 0 || usage.small_tasks.launch_count > 0 {
+        let secs = (usage.small_tasks.duration_ms.max(0) / 1000) as u64;
+        total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        entries.push(TargetStatsEntry {
+            target_kind: "small_tasks".to_owned(),
+            target_id: None,
+            duration_secs: secs,
+            launch_count: usage.small_tasks.launch_count,
+        });
+    }
+    if usage.free_time.duration_ms > 0 || usage.free_time.launch_count > 0 {
+        let secs = (usage.free_time.duration_ms.max(0) / 1000) as u64;
+        total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        entries.push(TargetStatsEntry {
+            target_kind: "free_time".to_owned(),
+            target_id: None,
+            duration_secs: secs,
+            launch_count: usage.free_time.launch_count,
+        });
+    }
+    if usage.break_time.duration_ms > 0 || usage.break_time.launch_count > 0 {
+        let secs = (usage.break_time.duration_ms.max(0) / 1000) as u64;
+        total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        entries.push(TargetStatsEntry {
+            target_kind: "break".to_owned(),
+            target_id: None,
+            duration_secs: secs,
+            launch_count: usage.break_time.launch_count,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.duration_secs
+            .cmp(&a.duration_secs)
+            .then_with(|| a.target_kind.cmp(&b.target_kind))
+            .then_with(|| a.target_id.cmp(&b.target_id))
+    });
+
+    Ok(StatsResponse {
+        state_version,
+        server_now_ms: now_ms,
+        from_ms: from,
+        to_ms: to,
+        total_tracked_secs,
+        entries,
+    })
+}
+
+fn resolve_range(
+    conn: &Connection,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<(i64, i64)> {
+    match (from_ms, to_ms) {
+        (Some(from), Some(to)) => {
+            if to <= from {
+                return Err(crate::error::Error::invalid("to_ms must be > from_ms"));
+            }
+            Ok((from, to))
+        }
+        (None, None) => {
+            let cfg = settings::load_settings(conn)?;
+            let tz = time::parse_timezone(&cfg.timezone)?;
+            let logical_day = time::logical_date(now_ms, &tz, cfg.day_start_offset_seconds)?;
+            Ok(time::logical_day_bounds(
+                logical_day,
+                &tz,
+                cfg.day_start_offset_seconds,
+            )?)
+        }
+        _ => Err(crate::error::Error::invalid(
+            "from_ms and to_ms must be supplied together",
+        )),
+    }
+}

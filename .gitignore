@@ -1,0 +1,25 @@
+/target
+**/*.rs.bk
+*.db
+*.db-shm
+*.db-wal
+*.db.daemon.lock
+.env
+secrets.env
+
+# Frontend / Node
+apps/client/node_modules
+apps/client/dist
+apps/client/.vite
+apps/client/src-tauri/target
+apps/client/src-tauri/gen/android/app/build
+apps/client/src-tauri/gen/android/.gradle
+apps/client/src-tauri/gen/android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Backups & OS
+backups/
+.DS_Store

@@ -1,0 +1,9 @@
+# Reverse-proxy Inpace REST API, SSE stream, and optional hosted Web assets over HTTPS.
+# Matches aumn-cal deployment conventions.
+
+inpace.example.com {
+    reverse_proxy 127.0.0.1:18090 {
+        # Flush SSE events immediately without buffering.
+        flush_interval -1
+    }
+}
