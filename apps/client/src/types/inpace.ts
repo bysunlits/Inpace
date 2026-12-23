@@ -467,3 +467,117 @@ export interface PatchSettingsRequest {
   calendar_importance_threshold?: number;
   zen_mode?: boolean;
 }
+
+export interface CreateChecklistRequest {
+  name: string;
+  symbol?: string;
+  reset_at_day_start?: boolean;
+  on_home?: boolean;
+  sort_order?: number;
+}
+
+export interface UpdateChecklistRequest {
+  name?: string;
+  symbol?: string;
+  reset_at_day_start?: boolean;
+  on_home?: boolean;
+  sort_order?: number;
+}
+
+export interface CreateChecklistItemRequest {
+  title: string;
+  checked?: boolean;
+  sort_order?: number;
+  sub_checklist_id?: string | null;
+  shortcut_id?: string | null;
+}
+
+export interface UpdateChecklistItemRequest {
+  title?: string;
+  checked?: boolean;
+  sort_order?: number;
+  sub_checklist_id?: string | null;
+  shortcut_id?: string | null;
+}
+
+export interface CreateRepeatingRequest {
+  title: string;
+  notes?: string;
+  is_important?: boolean;
+  rule: RepeatingRule;
+  shortcut_id?: string | null;
+  enabled?: boolean;
+}
+
+export interface UpdateRepeatingRequest {
+  title?: string;
+  notes?: string;
+  is_important?: boolean;
+  rule?: RepeatingRule;
+  shortcut_id?: string | null;
+  enabled?: boolean;
+}
+
+export interface CreateShortcutRequest {
+  name: string;
+  uri: string;
+  symbol?: string;
+  color?: string;
+  on_home?: boolean;
+  sort_order?: number;
+}
+
+export interface UpdateShortcutRequest {
+  name?: string;
+  uri?: string;
+  symbol?: string;
+  color?: string;
+  on_home?: boolean;
+  sort_order?: number;
+}
+
+export interface CreateNoteFolderRequest {
+  name: string;
+  symbol?: string;
+  on_home?: boolean;
+  sort_order?: number;
+}
+
+export interface UpdateNoteFolderRequest {
+  name?: string;
+  symbol?: string;
+  on_home?: boolean;
+  sort_order?: number;
+}
+
+export interface CreateNoteRequest {
+  folder_id?: string | null;
+  title: string;
+  content?: string;
+  pinned?: boolean;
+  sort_order?: number;
+}
+
+export interface UpdateNoteRequest {
+  folder_id?: string | null;
+  title?: string;
+  content?: string;
+  pinned?: boolean;
+  sort_order?: number;
+}
+
+export interface RolloverOutcome {
+  rolled_over: boolean;
+  logical_date: string;
+  checklists_reset: number;
+  tasks_promoted: number;
+  repeatings_materialized: number;
+}
+
+export interface HealthResponse {
+  status: string;
+  server_now_ms?: number;
+  state_version?: number;
+  calendar?: CalendarSyncStatus;
+  calendar_enabled?: boolean;
+}

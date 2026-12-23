@@ -16,15 +16,31 @@ import {
 } from "../timer/clock";
 import type {
   BreakRequest,
+  CalendarSyncStatus,
+  CreateChecklistItemRequest,
+  CreateChecklistRequest,
   CreateGoalRequest,
+  CreateNoteFolderRequest,
+  CreateNoteRequest,
+  CreateRepeatingRequest,
+  CreateShortcutRequest,
   CreateTaskRequest,
   PatchSettingsRequest,
   ProjectedTimer,
   ResumeRequest,
+  RolloverOutcome,
   SnapshotResponse,
   StreamEvent,
   SwitchRequest,
   TaskMutationResponse,
+  UpdateChecklistItemRequest,
+  UpdateChecklistRequest,
+  UpdateGoalRequest,
+  UpdateNoteFolderRequest,
+  UpdateNoteRequest,
+  UpdateRepeatingRequest,
+  UpdateShortcutRequest,
+  UpdateTaskRequest,
 } from "../types/inpace";
 
 export type StoreConnectionStatus = "idle" | "connecting" | "online" | "offline" | "unauthorized";
@@ -33,6 +49,7 @@ export interface InpaceStoreState {
   status: StoreConnectionStatus;
   streamState: StreamConnectionState;
   snapshot: SnapshotResponse | null;
+  calendarStatus: CalendarSyncStatus | null;
   clockOffsetMs: number;
   lastError: string | null;
   lastConflictMessage: string | null;
@@ -41,11 +58,11 @@ export interface InpaceStoreState {
 export type StoreListener = (state: InpaceStoreState) => void;
 
 /**
- * Headless thin-client state store.
+ * Authoritative thin-client state store.
  * - Server is the single source of truth; writes immediately fail when offline.
  * - Subscribes to `/v1/stream` SSE and refreshes snapshot whenever `state_version` advances.
  * - Compensates device clock skew so timer display renders locally without 1Hz HTTP polling.
- * - Syncs Android Tauri countdown/break notifications when active interval changes.
+ * - Syncs Android Tauri countdown/break notifications and Screen WakeLock when active interval changes.
  */
 export class InpaceStore {
   readonly api: InpaceApiClient;
@@ -54,11 +71,13 @@ export class InpaceStore {
   private stream: InpaceEventStream | null = null;
   private listeners = new Set<StoreListener>();
   private refreshInFlight: Promise<SnapshotResponse> | null = null;
+  private wakeLock: WakeLockSentinel | null = null;
 
   private state: InpaceStoreState = {
     status: "idle",
     streamState: "disconnected",
     snapshot: null,
+    calendarStatus: null,
     clockOffsetMs: 0,
     lastError: null,
     lastConflictMessage: null,
@@ -108,6 +127,7 @@ export class InpaceStore {
     this.disconnect();
     this.update({ status: "connecting", lastError: null });
     const snapshot = await this.refreshSnapshot();
+    void this.refreshCalendarStatus().catch(() => {});
 
     this.stream = new InpaceEventStream(
       {
@@ -128,6 +148,7 @@ export class InpaceStore {
   disconnect(): void {
     this.stream?.stop();
     this.stream = null;
+    void this.releaseWakeLock();
     this.update({ status: "idle", streamState: "disconnected" });
   }
 
@@ -147,6 +168,7 @@ export class InpaceStore {
           lastError: null,
         });
         await this.notifications.syncActiveTimer(snapshot.active, clockOffsetMs, snapshot);
+        void this.syncWakeLock(snapshot);
         return snapshot;
       } catch (err) {
         this.recordError(err);
@@ -157,6 +179,12 @@ export class InpaceStore {
     })();
     this.refreshInFlight = promise;
     return promise;
+  }
+
+  async refreshCalendarStatus(): Promise<CalendarSyncStatus> {
+    const calendarStatus = await this.api.getCalendarStatus();
+    this.update({ calendarStatus });
+    return calendarStatus;
   }
 
   // --- Authoritative Write Actions (Online-only, never queued offline) ---
@@ -201,9 +229,32 @@ export class InpaceStore {
     });
   }
 
+  async updateIntervalNote(intervalId: string, note: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateIntervalNote(intervalId, note);
+      return this.refreshSnapshot();
+    });
+  }
+
+  // --- Goals ---
+
   async createGoal(req: CreateGoalRequest): Promise<SnapshotResponse> {
     return this.runWrite(async () => {
       await this.api.createGoal(req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async updateGoal(goalId: string, req: UpdateGoalRequest): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateGoal(goalId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteGoal(goalId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteGoal(goalId);
       return this.refreshSnapshot();
     });
   }
@@ -215,11 +266,28 @@ export class InpaceStore {
     });
   }
 
+  // --- Tasks ---
+
   async createTask(req: CreateTaskRequest): Promise<TaskMutationResponse> {
     return this.runWrite(async () => {
       const resp = await this.api.createTask(req);
       await this.refreshSnapshot();
       return resp;
+    });
+  }
+
+  async updateTask(taskId: string, req: UpdateTaskRequest): Promise<TaskMutationResponse> {
+    return this.runWrite(async () => {
+      const resp = await this.api.updateTask(taskId, req);
+      await this.refreshSnapshot();
+      return resp;
+    });
+  }
+
+  async deleteTask(taskId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteTask(taskId);
+      return this.refreshSnapshot();
     });
   }
 
@@ -253,17 +321,185 @@ export class InpaceStore {
     });
   }
 
-  async toggleChecklistItem(itemId: string, checked: boolean): Promise<SnapshotResponse> {
+  // --- Checklists ---
+
+  async createChecklist(req: CreateChecklistRequest): Promise<SnapshotResponse> {
     return this.runWrite(async () => {
-      await this.api.updateChecklistItem(itemId, { checked });
+      await this.api.createChecklist(req);
       return this.refreshSnapshot();
     });
   }
+
+  async updateChecklist(
+    checklistId: string,
+    req: UpdateChecklistRequest,
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateChecklist(checklistId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteChecklist(checklistId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteChecklist(checklistId);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async createChecklistItem(
+    checklistId: string,
+    req: CreateChecklistItemRequest,
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.createChecklistItem(checklistId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async updateChecklistItem(
+    itemId: string,
+    req: UpdateChecklistItemRequest,
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateChecklistItem(itemId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteChecklistItem(itemId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteChecklistItem(itemId);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async toggleChecklistItem(itemId: string, checked: boolean): Promise<SnapshotResponse> {
+    return this.updateChecklistItem(itemId, { checked });
+  }
+
+  // --- Repeatings ---
+
+  async createRepeating(req: CreateRepeatingRequest): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.createRepeating(req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async updateRepeating(
+    repeatingId: string,
+    req: UpdateRepeatingRequest,
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateRepeating(repeatingId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteRepeating(repeatingId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteRepeating(repeatingId);
+      return this.refreshSnapshot();
+    });
+  }
+
+  // --- Shortcuts ---
+
+  async createShortcut(req: CreateShortcutRequest): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.createShortcut(req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async updateShortcut(
+    shortcutId: string,
+    req: UpdateShortcutRequest,
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateShortcut(shortcutId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteShortcut(shortcutId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteShortcut(shortcutId);
+      return this.refreshSnapshot();
+    });
+  }
+
+  // --- Notes & Folders ---
+
+  async createNoteFolder(req: CreateNoteFolderRequest): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.createNoteFolder(req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async updateNoteFolder(
+    folderId: string,
+    req: UpdateNoteFolderRequest,
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateNoteFolder(folderId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteNoteFolder(folderId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteNoteFolder(folderId);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async createNote(req: CreateNoteRequest): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.createNote(req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async updateNote(noteId: string, req: UpdateNoteRequest): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateNote(noteId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async deleteNote(noteId: string): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.deleteNote(noteId);
+      return this.refreshSnapshot();
+    });
+  }
+
+  // --- Settings, Calendar & Maintenance ---
 
   async patchSettings(req: PatchSettingsRequest): Promise<SnapshotResponse> {
     return this.runWrite(async () => {
       await this.api.patchSettings(req);
       return this.refreshSnapshot();
+    });
+  }
+
+  async syncCalendarNow(): Promise<{ changed: boolean; status: CalendarSyncStatus }> {
+    return this.runWrite(async () => {
+      const res = await this.api.syncCalendarNow();
+      this.update({ calendarStatus: res.status });
+      await this.refreshSnapshot();
+      return res;
+    });
+  }
+
+  async triggerRollover(): Promise<RolloverOutcome> {
+    return this.runWrite(async () => {
+      const res = await this.api.triggerRollover();
+      await this.refreshSnapshot();
+      return res;
     });
   }
 
@@ -289,7 +525,6 @@ export class InpaceStore {
       return;
     }
     if (current) {
-      // Optimistically reflect active interval immediately while fetching full snapshot.
       const patched: SnapshotResponse = {
         ...current,
         state_version: ev.state_version,
@@ -298,6 +533,7 @@ export class InpaceStore {
       };
       this.update({ snapshot: patched, clockOffsetMs, status: "online" });
       void this.notifications.syncActiveTimer(ev.active, clockOffsetMs, patched);
+      void this.syncWakeLock(patched);
     }
     void this.refreshSnapshot().catch(() => {});
   }
@@ -306,7 +542,7 @@ export class InpaceStore {
     if (streamState === "connected") {
       this.update({ streamState, status: "online", lastError: null });
     } else if (streamState === "unauthorized") {
-      this.update({ streamState, status: "unauthorized", lastError: err ?? "Unauthorized" });
+      this.update({ streamState, status: "unauthorized", lastError: err ?? "鉴权失效" });
     } else if (streamState === "connecting") {
       this.update({
         streamState,
@@ -316,7 +552,7 @@ export class InpaceStore {
       this.update({
         streamState,
         status: "offline",
-        lastError: err ?? "Disconnected from server",
+        lastError: err ?? "连接已断开",
       });
     }
   }
@@ -332,6 +568,40 @@ export class InpaceStore {
       this.update({ lastError: err.message });
     } else {
       this.update({ lastError: String(err) });
+    }
+  }
+
+  private async syncWakeLock(snapshot: SnapshotResponse): Promise<void> {
+    if (typeof navigator === "undefined" || !("wakeLock" in navigator)) {
+      return;
+    }
+    const target = snapshot.active.interval.target;
+    const keepOn =
+      target.kind === "goal" &&
+      Boolean(snapshot.goals.find((g) => g.goal.id === target.goal_id)?.goal.keep_screen_on);
+
+    if (keepOn && !this.wakeLock) {
+      try {
+        this.wakeLock = await navigator.wakeLock.request("screen");
+        this.wakeLock.addEventListener("release", () => {
+          this.wakeLock = null;
+        });
+      } catch {
+        // Ignore WakeLock errors when tab is hidden or unsupported.
+      }
+    } else if (!keepOn && this.wakeLock) {
+      await this.releaseWakeLock();
+    }
+  }
+
+  private async releaseWakeLock(): Promise<void> {
+    if (this.wakeLock) {
+      try {
+        await this.wakeLock.release();
+      } catch {
+        // Ignore release errors.
+      }
+      this.wakeLock = null;
     }
   }
 }

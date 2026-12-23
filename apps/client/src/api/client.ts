@@ -4,11 +4,18 @@ import type {
   Checklist,
   ChecklistItem,
   ChecklistView,
+  CreateChecklistItemRequest,
+  CreateChecklistRequest,
   CreateGoalRequest,
+  CreateNoteFolderRequest,
+  CreateNoteRequest,
+  CreateRepeatingRequest,
+  CreateShortcutRequest,
   CreateTaskRequest,
   DeleteResponse,
   Goal,
   GoalView,
+  HealthResponse,
   Interval,
   ItemEnvelope,
   ListEnvelope,
@@ -17,6 +24,7 @@ import type {
   PatchSettingsRequest,
   Repeating,
   ResumeRequest,
+  RolloverOutcome,
   Settings,
   Shortcut,
   SnapshotResponse,
@@ -26,13 +34,19 @@ import type {
   TaskMutationResponse,
   TaskView,
   TimelineResponse,
+  UpdateChecklistItemRequest,
+  UpdateChecklistRequest,
   UpdateGoalRequest,
+  UpdateNoteFolderRequest,
+  UpdateNoteRequest,
+  UpdateRepeatingRequest,
+  UpdateShortcutRequest,
   UpdateTaskRequest,
 } from "../types/inpace";
 
 export class OfflineError extends Error {
   readonly code = "offline";
-  constructor(message = "Server is unreachable; Inpace requires an online connection for mutations.") {
+  constructor(message = "当前离线，无法连接服务器保存更改。") {
     super(message);
     this.name = "OfflineError";
   }
@@ -40,7 +54,7 @@ export class OfflineError extends Error {
 
 export class UnauthorizedError extends Error {
   readonly code = "unauthorized";
-  constructor(message = "Invalid or missing Inpace credentials.") {
+  constructor(message = "鉴权失效 (401)，请检查访问令牌。") {
     super(message);
     this.name = "UnauthorizedError";
   }
@@ -51,7 +65,10 @@ export class ConflictError extends Error {
   readonly currentVersion?: number;
   readonly latestTask?: TaskView;
 
-  constructor(message: string, opts: { code?: string; currentVersion?: number; latestTask?: TaskView } = {}) {
+  constructor(
+    message: string,
+    opts: { code?: string; currentVersion?: number; latestTask?: TaskView } = {},
+  ) {
     super(message);
     this.name = "ConflictError";
     this.code = opts.code ?? "conflict";
@@ -150,7 +167,7 @@ export class InpaceApiClient {
       });
     } catch (err) {
       throw new OfflineError(
-        `Network request failed (${method} ${path}): ${err instanceof Error ? err.message : String(err)}`,
+        `网络请求失败 (${method} ${path}): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
 
@@ -184,7 +201,11 @@ export class InpaceApiClient {
     throw new ApiError(response.status, code, message);
   }
 
-  // --- Core Snapshot & Timeflow ---
+  // --- Health & Core Snapshot ---
+
+  getHealth(): Promise<HealthResponse> {
+    return this.request("GET", "/healthz");
+  }
 
   getSnapshot(): Promise<SnapshotResponse> {
     return this.request("GET", "/v1/snapshot");
@@ -292,59 +313,110 @@ export class InpaceApiClient {
     return this.request("GET", "/v1/checklists");
   }
 
-  createChecklist(req: {
-    name: string;
-    symbol?: string;
-    reset_at_day_start?: boolean;
-    on_home?: boolean;
-    sort_order?: number;
-  }): Promise<ItemEnvelope<Checklist>> {
+  createChecklist(req: CreateChecklistRequest): Promise<ItemEnvelope<Checklist>> {
     return this.request("POST", "/v1/checklists", req);
+  }
+
+  updateChecklist(checklistId: string, req: UpdateChecklistRequest): Promise<ItemEnvelope<Checklist>> {
+    return this.request("PATCH", `/v1/checklists/${encodeURIComponent(checklistId)}`, req);
+  }
+
+  deleteChecklist(checklistId: string): Promise<DeleteResponse> {
+    return this.request("DELETE", `/v1/checklists/${encodeURIComponent(checklistId)}`);
   }
 
   createChecklistItem(
     checklistId: string,
-    req: {
-      title: string;
-      checked?: boolean;
-      sort_order?: number;
-      sub_checklist_id?: string | null;
-      shortcut_id?: string | null;
-    },
+    req: CreateChecklistItemRequest,
   ): Promise<ItemEnvelope<ChecklistItem>> {
     return this.request("POST", `/v1/checklists/${encodeURIComponent(checklistId)}/items`, req);
   }
 
   updateChecklistItem(
     itemId: string,
-    req: {
-      title?: string;
-      checked?: boolean;
-      sort_order?: number;
-      sub_checklist_id?: string | null;
-      shortcut_id?: string | null;
-    },
+    req: UpdateChecklistItemRequest,
   ): Promise<ItemEnvelope<ChecklistItem>> {
     return this.request("PATCH", `/v1/checklist-items/${encodeURIComponent(itemId)}`, req);
   }
 
-  // --- Repeatings, Shortcuts, Notes, Settings ---
+  deleteChecklistItem(itemId: string): Promise<DeleteResponse> {
+    return this.request("DELETE", `/v1/checklist-items/${encodeURIComponent(itemId)}`);
+  }
+
+  // --- Repeatings ---
 
   listRepeatings(): Promise<ListEnvelope<Repeating>> {
     return this.request("GET", "/v1/repeatings");
   }
 
+  createRepeating(req: CreateRepeatingRequest): Promise<ItemEnvelope<Repeating>> {
+    return this.request("POST", "/v1/repeatings", req);
+  }
+
+  updateRepeating(repeatingId: string, req: UpdateRepeatingRequest): Promise<ItemEnvelope<Repeating>> {
+    return this.request("PATCH", `/v1/repeatings/${encodeURIComponent(repeatingId)}`, req);
+  }
+
+  deleteRepeating(repeatingId: string): Promise<DeleteResponse> {
+    return this.request("DELETE", `/v1/repeatings/${encodeURIComponent(repeatingId)}`);
+  }
+
+  // --- Shortcuts ---
+
   listShortcuts(): Promise<ListEnvelope<Shortcut>> {
     return this.request("GET", "/v1/shortcuts");
   }
+
+  createShortcut(req: CreateShortcutRequest): Promise<ItemEnvelope<Shortcut>> {
+    return this.request("POST", "/v1/shortcuts", req);
+  }
+
+  updateShortcut(shortcutId: string, req: UpdateShortcutRequest): Promise<ItemEnvelope<Shortcut>> {
+    return this.request("PATCH", `/v1/shortcuts/${encodeURIComponent(shortcutId)}`, req);
+  }
+
+  deleteShortcut(shortcutId: string): Promise<DeleteResponse> {
+    return this.request("DELETE", `/v1/shortcuts/${encodeURIComponent(shortcutId)}`);
+  }
+
+  // --- Notes & Folders ---
 
   listNoteFolders(): Promise<ListEnvelope<NoteFolder>> {
     return this.request("GET", "/v1/note-folders");
   }
 
+  createNoteFolder(req: CreateNoteFolderRequest): Promise<ItemEnvelope<NoteFolder>> {
+    return this.request("POST", "/v1/note-folders", req);
+  }
+
+  updateNoteFolder(
+    folderId: string,
+    req: UpdateNoteFolderRequest,
+  ): Promise<ItemEnvelope<NoteFolder>> {
+    return this.request("PATCH", `/v1/note-folders/${encodeURIComponent(folderId)}`, req);
+  }
+
+  deleteNoteFolder(folderId: string): Promise<DeleteResponse> {
+    return this.request("DELETE", `/v1/note-folders/${encodeURIComponent(folderId)}`);
+  }
+
   listNotes(): Promise<ListEnvelope<Note>> {
     return this.request("GET", "/v1/notes");
   }
+
+  createNote(req: CreateNoteRequest): Promise<ItemEnvelope<Note>> {
+    return this.request("POST", "/v1/notes", req);
+  }
+
+  updateNote(noteId: string, req: UpdateNoteRequest): Promise<ItemEnvelope<Note>> {
+    return this.request("PATCH", `/v1/notes/${encodeURIComponent(noteId)}`, req);
+  }
+
+  deleteNote(noteId: string): Promise<DeleteResponse> {
+    return this.request("DELETE", `/v1/notes/${encodeURIComponent(noteId)}`);
+  }
+
+  // --- Settings & Maintenance ---
 
   getSettings(): Promise<ItemEnvelope<Settings>> {
     return this.request("GET", "/v1/settings");
@@ -352,5 +424,13 @@ export class InpaceApiClient {
 
   patchSettings(req: PatchSettingsRequest): Promise<ItemEnvelope<Settings>> {
     return this.request("PATCH", "/v1/settings", req);
+  }
+
+  triggerRollover(): Promise<RolloverOutcome> {
+    return this.request("POST", "/v1/admin/rollover", {});
+  }
+
+  downloadBackup(): Promise<Record<string, unknown>> {
+    return this.request("GET", "/v1/admin/backup");
   }
 }

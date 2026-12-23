@@ -1,43 +1,35 @@
-import { InpaceApiClient } from "./api/client";
-import { loadConnectionConfig, saveConnectionConfig, type ClientConnectionConfig } from "./platform/config";
-import { TauriAndroidNotificationBridge } from "./platform/notifications";
-import { InpaceStore } from "./store/inpaceStore";
+import "./styles/app.css";
+import type { ClientConnectionConfig } from "./platform/config";
+import type { InpaceStore } from "./store/inpaceStore";
+import { InpaceApp } from "./ui/app";
 
 declare global {
   interface Window {
     __INPACE__?: {
+      app: InpaceApp;
       store: InpaceStore;
       configure: (config: ClientConnectionConfig) => Promise<void>;
     };
   }
 }
 
-/**
- * Headless runtime bootstrap (UI/UX intentionally omitted at this stage).
- * Exposes the authoritative thin-client store on `window.__INPACE__` for Android Tauri & web integration.
- */
 function bootstrap(): void {
-  const initialConfig = loadConnectionConfig();
-  const api = new InpaceApiClient({
-    baseUrl: initialConfig.serverUrl,
-    token: initialConfig.token,
-  });
-  const notifications = new TauriAndroidNotificationBridge();
-  const store = new InpaceStore(api, { notifications });
+  const root = document.getElementById("app");
+  if (!root) {
+    throw new Error("Missing #app mount root");
+  }
+  const app = new InpaceApp(root);
+  app.mount();
 
   window.__INPACE__ = {
-    store,
-    async configure(config: ClientConnectionConfig) {
-      saveConnectionConfig(config);
-      api.setConfig(config.serverUrl, config.token);
-      await store.connect();
-    },
+    app,
+    store: app.store,
+    configure: (config) => app.configure(config),
   };
-
-  // Attempt initial connection silently when a server URL is configured.
-  void store.connect().catch(() => {
-    // Offline or unconfigured server state is surfaced through `store.getState()`.
-  });
 }
 
-bootstrap();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bootstrap);
+} else {
+  bootstrap();
+}

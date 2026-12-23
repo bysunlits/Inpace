@@ -1,8 +1,8 @@
 # Inpace
 
-Server-authoritative 24/7 continuous timeflow tracker with peer-level `Goal` and `Task` entities, automatic calendar routing (`Home` vs `SmallTasks`), real-time SSE fan-out, and an Android Tauri v2 thin client shell.
+Server-authoritative 24/7 continuous timeflow tracker with peer-level `Goal` and `Task` entities, automatic calendar routing (`Home` vs `SmallTasks`), real-time SSE fan-out, and an Android Tauri v2 thin client.
 
-> **Current milestone:** Core domain model, SQLite persistence & numbered migrations, Axum REST + SSE web service, `aumn-cal` sync & optimistic-locking writeback, headless TypeScript thin-client SDK, and Android Tauri v2 shell. UI/UX is intentionally deferred to the next milestone.
+> **Current status:** `inpace-server` (REST + SSE + SQLite + `aumn-cal` sync/writeback + scheduler) and the **Android Tauri v2 client** (Forest-Emerald Liquid Glass UI) are ready for deployment and daily use. Standalone desktop/web UI is deferred for now.
 
 ---
 
@@ -18,12 +18,14 @@ Inpace/
 │   └── inpace-server/          # Axum REST + SSE web service, rusqlite store, aumn-cal adapter, auth & scheduler
 ├── apps/
 │   └── client/
-│       ├── src/                # Headless thin-client TypeScript SDK (online-only REST, Bearer SSE, skew-adjusted clock, store)
+│       ├── public/             # Optimized pine foliage wallpaper (wallpaper.webp)
+│       ├── src/                # Thin-client SDK (API, Bearer SSE, clock, store) + Forest-Emerald Android UI
 │       ├── tests/              # Vitest unit tests
-│       └── src-tauri/          # Android-focused Tauri v2 shell + notification plugin
+│       └── src-tauri/          # Android Tauri v2 shell (notification + opener plugins + icons)
 ├── config/
 │   └── inpace.example.toml     # Server configuration template
 └── deploy/
+    ├── README.md               # Step-by-step VPS & Android build/deployment guide
     ├── Caddyfile               # HTTPS reverse proxy template (with SSE flush_interval -1)
     ├── inpace.service          # systemd unit template
     └── secrets.env.example     # Token environment variables template
@@ -43,69 +45,34 @@ Inpace/
 
 ---
 
-## Running the Server
+## Android Client Features (`apps/client`)
+
+- **此刻（Home）**：实时时钟主卡（点击计时区一键进入/恢复休息、超时零点软转暖砂色继续正向累加、随时编辑切点备注、活动为 `SmallTasks` 时直接展开勾选零碎待办）、两列触感玻璃目标卡片（支持全部 6 种 `TimerType` 与 4 种 `GoalType`、手动覆盖完成态）、今日重点任务与 `零碎待办` 入口、只读节假日标记、主页快捷栏与极简 Zen 模式。
+- **待办（Tasks）**：`零碎待办`（一键置顶上主页）、`全部任务`（今天 / 明天 / 将来 / 自定义文件夹 / 已完成恢复）、`重复任务`（4 种重复规则 CRUD 与启停开关）。
+- **记录（Records）**：向上连续浏览的比例竖条时间轴（点击编辑历史备注、加载更早记录）、交互式月历（活动色点与跳转时间轴）、`今天 / 7天 / 30天` 分类统计（目标 / 独立任务 / 休息与空闲）。
+- **更多（More）**：清单（含每日重置与嵌套子清单/快捷方式）、外部 URI 快捷方式（Android `tauri-plugin-opener`）、轻量笔记与目录、全部目标管理、服务器地址与 Bearer Token 连接配置、逻辑日与计时策略设置、`aumn-cal` 同步状态与 JSON 备份导出。
+
+---
+
+## Quick Start & Deployment
+
+See [deploy/README.md](deploy/README.md) for full VPS deployment (`systemd` + Caddy HTTPS + `aumn-cal` sync) and Android APK build instructions.
+
+### Local Development
 
 ```bash
-# Development (explicitly unauthenticated on loopback only)
+# 1. Start inpace-server
 INPACE_LISTEN=127.0.0.1:18090 \
 INPACE_DATABASE=./inpace.db \
 INPACE_TIMEZONE=Asia/Shanghai \
 INPACE_API_TOKEN=dev-secret-token \
 cargo run -p inpace-server -- serve
-```
 
-Or with a config file:
-
-```bash
-cp config/inpace.example.toml inpace.toml
-INPACE_API_TOKEN=your-strong-token \
-INPACE_AUMN_CAL_TOKEN=your-aumn-cal-human-token \
-cargo run -p inpace-server -- --config inpace.toml serve
-```
-
-CLI subcommands:
-- `inpace-server serve` — starts the HTTP/SSE web service, `aumn-cal` sync worker (when enabled), logical day rollover worker, and periodic JSON backups.
-- `inpace-server backup [--out-dir <dir>]` — writes a timestamped JSON snapshot of all tables.
-- `inpace-server check-config` — validates TOML + environment configuration.
-
----
-
-## Key HTTP & SSE Endpoints
-
-| Area | Endpoints |
-| :--- | :--- |
-| Service & Health | `GET /`, `GET /healthz` |
-| Auth | `POST /auth/login`, `GET /auth/session`, `POST /auth/logout` (Bearer token & HMAC HttpOnly cookie) |
-| Live State & SSE | `GET /v1/snapshot`, `GET /v1/stream` (`Last-Event-ID` / `?since_version=`) |
-| Timeflow | `GET /v1/intervals/active`, `POST /v1/intervals/switch`, `POST /v1/intervals/break`, `POST /v1/intervals/resume`, `PATCH /v1/intervals/{id}`, `GET /v1/timeline`, `GET /v1/stats` |
-| Goals | `GET/POST /v1/goals`, `PATCH/DELETE /v1/goals/{id}`, `POST /v1/goals/{id}/override` |
-| Tasks | `GET/POST /v1/tasks`, `GET/PATCH/DELETE /v1/tasks/{id}`, `POST /v1/tasks/{id}/complete`, `POST /v1/tasks/{id}/reopen`, `POST /v1/tasks/{id}/dismiss` |
-| `aumn-cal` Sync | `GET /v1/calendar/status`, `POST /v1/calendar/sync`, `GET /v1/calendar/markers` |
-| Auxiliary | `/v1/checklists`, `/v1/checklist-items/{id}`, `/v1/repeatings`, `/v1/shortcuts`, `/v1/note-folders`, `/v1/notes`, `/v1/settings`, `/v1/kv/{key}` |
-| Admin | `POST /v1/admin/rollover`, `GET /v1/admin/backup` |
-
----
-
-## Android Tauri v2 Client
-
-`apps/client` currently ships the headless TypeScript SDK and Android Tauri v2 shell (no UX/UI yet).
-
-```bash
+# 2. Run Android Tauri dev (on a machine with Android SDK/NDK)
 cd apps/client
 npm install
-npm run typecheck
-npm test
-npm run build
-```
-
-To initialize and build the Android APK/AAB on a machine with Android SDK + NDK and Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`):
-
-```bash
-cd apps/client
 npm run tauri:android:init
 npm run tauri:android:dev
-# or release build:
-npm run tauri:android:build
 ```
 
 ---
@@ -115,7 +82,8 @@ npm run tauri:android:build
 ```bash
 # Rust domain & end-to-end server integration tests (including mock aumn-cal sync & 409 writeback)
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 
-# Thin-client SDK unit tests & TypeScript build
+# Client SDK unit tests, TypeScript check & Vite build
 cd apps/client && npm test && npm run build
 ```

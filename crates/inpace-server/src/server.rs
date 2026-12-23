@@ -163,21 +163,21 @@ pub fn router(state: AppState) -> Router {
 }
 
 fn build_cors(configured_origins: &[String]) -> CorsLayer {
-    let mut allowed: Vec<HeaderValue> = vec![
-        HeaderValue::from_static("http://tauri.localhost"),
-        HeaderValue::from_static("https://tauri.localhost"),
-        HeaderValue::from_static("tauri://localhost"),
-        HeaderValue::from_static("http://localhost:5173"),
-        HeaderValue::from_static("http://127.0.0.1:5173"),
-        HeaderValue::from_static("http://localhost:1420"),
-    ];
-    for origin in configured_origins {
-        if let Ok(val) = HeaderValue::from_str(origin) {
-            allowed.push(val);
-        }
-    }
+    let extra: Vec<String> = configured_origins.to_vec();
     CorsLayer::new()
-        .allow_origin(AllowOrigin::list(allowed))
+        .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
+            let Ok(s) = origin.to_str() else {
+                return false;
+            };
+            s == "http://tauri.localhost"
+                || s == "https://tauri.localhost"
+                || s == "tauri://localhost"
+                || s.starts_with("http://localhost:")
+                || s.starts_with("http://127.0.0.1:")
+                || s == "http://localhost"
+                || s == "http://127.0.0.1"
+                || extra.iter().any(|allowed| allowed == s)
+        }))
         .allow_methods([
             Method::GET,
             Method::POST,
@@ -409,31 +409,49 @@ async fn event_stream(
     let rx_version = db.subscribe_version();
     let stopping = state.stopping.subscribe();
 
-    // If the client's known version is behind current state (or omitted), emit an initial sync event immediately.
+    // Always flush an initial SSE frame immediately so reverse proxies and fetch-based SSE
+    // clients transition to `connected` in <1ms rather than waiting for the first keepalive.
     let current_ver = *rx_version.borrow();
-    let emit_initial = since_version != Some(current_ver);
+    let needs_catchup = since_version != Some(current_ver);
+    let initial_sent = false;
 
     let stream = futures_util::stream::unfold(
-        (db, rx_events, rx_version, stopping, emit_initial, since_version.unwrap_or(0)),
-        |(db, mut rx_events, mut rx_version, mut stopping, mut emit_initial, mut last_sent)| async move {
+        (
+            db,
+            rx_events,
+            rx_version,
+            stopping,
+            initial_sent,
+            needs_catchup,
+            since_version.unwrap_or(0),
+        ),
+        |(db, mut rx_events, mut rx_version, mut stopping, mut initial_sent, needs_catchup, mut last_sent)| async move {
             loop {
                 if *stopping.borrow() {
                     return None;
                 }
-                if emit_initial {
-                    emit_initial = false;
-                    let Ok(ev) = build_current_stream_event(&db, "connected").await else {
-                        return None;
-                    };
-                    last_sent = ev.state_version;
-                    let sse = SseEvent::default()
-                        .event("change")
-                        .id(ev.state_version.to_string())
-                        .data(serde_json::to_string(&ev).unwrap_or_default());
-                    return Some((
-                        Ok::<_, Infallible>(sse),
-                        (db, rx_events, rx_version, stopping, emit_initial, last_sent),
-                    ));
+                if !initial_sent {
+                    initial_sent = true;
+                    if needs_catchup {
+                        let Ok(ev) = build_current_stream_event(&db, "connected").await else {
+                            return None;
+                        };
+                        last_sent = ev.state_version;
+                        let sse = SseEvent::default()
+                            .event("change")
+                            .id(ev.state_version.to_string())
+                            .data(serde_json::to_string(&ev).unwrap_or_default());
+                        return Some((
+                            Ok::<_, Infallible>(sse),
+                            (db, rx_events, rx_version, stopping, initial_sent, needs_catchup, last_sent),
+                        ));
+                    } else {
+                        let sse = SseEvent::default().comment("connected");
+                        return Some((
+                            Ok::<_, Infallible>(sse),
+                            (db, rx_events, rx_version, stopping, initial_sent, needs_catchup, last_sent),
+                        ));
+                    }
                 }
 
                 tokio::select! {
@@ -453,7 +471,7 @@ async fn event_stream(
                                         .data(serde_json::to_string(&ev).unwrap_or_default());
                                     return Some((
                                         Ok::<_, Infallible>(sse),
-                                        (db, rx_events, rx_version, stopping, emit_initial, last_sent),
+                                        (db, rx_events, rx_version, stopping, initial_sent, needs_catchup, last_sent),
                                     ));
                                 }
                             }
@@ -468,7 +486,7 @@ async fn event_stream(
                                         .data(serde_json::to_string(&ev).unwrap_or_default());
                                     return Some((
                                         Ok::<_, Infallible>(sse),
-                                        (db, rx_events, rx_version, stopping, emit_initial, last_sent),
+                                        (db, rx_events, rx_version, stopping, initial_sent, needs_catchup, last_sent),
                                     ));
                                 }
                             }
@@ -490,7 +508,7 @@ async fn event_stream(
                                 .data(serde_json::to_string(&ev).unwrap_or_default());
                             return Some((
                                 Ok::<_, Infallible>(sse),
-                                (db, rx_events, rx_version, stopping, emit_initial, last_sent),
+                                (db, rx_events, rx_version, stopping, initial_sent, needs_catchup, last_sent),
                             ));
                         }
                     }
