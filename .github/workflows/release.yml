@@ -1,0 +1,249 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-server:
+    name: Build inpace-server (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p inpace-server
+
+      - name: Package server tarball
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PKG="inpace-server-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/${PKG}/config" "dist/${PKG}/deploy"
+          cp target/release/inpace-server "dist/${PKG}/inpace-server"
+          strip "dist/${PKG}/inpace-server"
+          cp config/inpace.example.toml "dist/${PKG}/config/"
+          cp deploy/* "dist/${PKG}/deploy/"
+          "dist/${PKG}/inpace-server" --version
+          tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-dist
+          path: dist/*.tar.gz
+
+  build-android:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client/src-tauri
+
+      - name: Install Android SDK 36, Build-Tools 36, and NDK 28
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="${SDK_ROOT}/cmdline-tools/latest/bin:${SDK_ROOT}/platform-tools:${PATH}"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${SDK_ROOT}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies and verify tests
+        working-directory: apps/client
+        run: |
+          npm ci
+          npm test
+
+      - name: Initialize Tauri Android project and configure SDK 36
+        working-directory: apps/client
+        run: |
+          npx tauri android init --ci
+          GRADLE_FILE="src-tauri/gen/android/app/build.gradle.kts"
+          sed -i 's/compileSdk = [0-9]\+/compileSdk = 36/' "$GRADLE_FILE"
+          sed -i 's/targetSdk = [0-9]\+/targetSdk = 36/' "$GRADLE_FILE"
+          sed -i 's/manifestPlaceholders\["usesCleartextTraffic"\] = "false"/manifestPlaceholders["usesCleartextTraffic"] = "true"/' "$GRADLE_FILE"
+
+      - name: Build unsigned release APK (arm64-v8a)
+        working-directory: apps/client
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Sign and verify release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
+          UNSIGNED_APK="$(find apps/client/src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk' | head -n 1)"
+          test -f "$UNSIGNED_APK"
+
+          KEYSTORE="/tmp/inpace-release.keystore"
+          ALIAS="${ANDROID_KEY_ALIAS:-inpace}"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            PASS="$ANDROID_KEYSTORE_PASSWORD"
+            SIGN_MODE="repository secret keystore"
+          else
+            PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -storetype PKCS12 \
+              -alias "$ALIAS" \
+              -keyalg RSA \
+              -keysize 4096 \
+              -validity 10000 \
+              -storepass "$PASS" \
+              -keypass "$PASS" \
+              -dname "CN=Inpace, OU=Mobile, O=Inpace, C=CN"
+            SIGN_MODE="ephemeral CI RSA-4096 keystore (set ANDROID_KEYSTORE_BASE64 secret for stable upgrade signing)"
+          fi
+
+          mkdir -p dist
+          "${BUILD_TOOLS}/zipalign" -p -f 4 "$UNSIGNED_APK" dist/aligned.apk
+          "${BUILD_TOOLS}/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass "pass:${PASS}" \
+            --key-pass "pass:${PASS}" \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "dist/inpace-${TAG}-android-arm64.apk" \
+            dist/aligned.apk
+          rm -f dist/aligned.apk "$KEYSTORE"
+
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "dist/inpace-${TAG}-android-arm64.apk" | tee dist/apk-verify.txt
+          CERT_SHA256="$(grep -m1 'Signer #1 certificate SHA-256 digest:' dist/apk-verify.txt | awk '{print $NF}')"
+          echo "Signing mode: ${SIGN_MODE}" > dist/signing-info.txt
+          echo "Cert SHA-256: ${CERT_SHA256}" >> dist/signing-info.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: |
+            dist/*.apk
+            dist/signing-info.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-server, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-dist
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-dist
+          path: release-assets
+
+      - name: Generate checksums and publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          SIGN_INFO="$(cat release-assets/signing-info.txt)"
+          rm -f release-assets/signing-info.txt
+
+          (cd release-assets && sha256sum *.apk *.tar.gz > SHA256SUMS.txt)
+          CHECKSUMS="$(cat release-assets/SHA256SUMS.txt)"
+
+          cat > /tmp/release-notes.md <<EOF
+          ## Inpace ${TAG}
+
+          Server-authoritative 24/7 continuous timeflow tracker with \`aumn-cal\` sync/writeback and an Android Tauri v2 client (Forest-Emerald Liquid Glass UI).
+
+          ### Assets
+          - **\`inpace-${TAG}-android-arm64.apk\`** — Signed Android \`arm64-v8a\` APK (\`top.inpace.app\`, \`minSdk 26\`, \`targetSdk 36\`, APK Signature Scheme v2/v3).
+          - **\`inpace-server-${TAG}-x86_64-unknown-linux-gnu.tar.gz\`** — Stripped Linux \`x86_64\` single-binary \`inpace-server\` + \`config/\` & \`deploy/\` templates.
+          - **\`SHA256SUMS.txt\`** — SHA-256 checksums for all artifacts.
+
+          ### Signing Details
+          \`\`\`text
+          ${SIGN_INFO}
+          \`\`\`
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          ${CHECKSUMS}
+          \`\`\`
+
+          ### Quick Start
+          1. Deploy \`inpace-server\` on your Linux VPS (see \`deploy/README.md\`).
+          2. Install \`inpace-${TAG}-android-arm64.apk\` on your Android phone, open **Inpace**, and configure your server URL + \`INPACE_API_TOKEN\`.
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --draft=false --title "Inpace ${TAG}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "Inpace ${TAG}" \
+              --notes-file /tmp/release-notes.md \
+              release-assets/*
+          fi
