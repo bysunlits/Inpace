@@ -15,6 +15,7 @@ import {
   fmtTimerStateBrief,
   resolveGoalColor,
 } from "./format";
+import { icon } from "./icons";
 
 export function formatProjectedDigits(proj: ProjectedTimer): { text: string; isOverdue: boolean } {
   switch (proj.phase) {
@@ -106,7 +107,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         <span>${esc(fmtLogicalDateCn(snap.logical_date))}</span>
         ${markerBadges}
       </div>
-      <button class="chip-btn ${snap.settings.zen_mode ? "is-on" : ""}" id="zenBtn" type="button" data-w="1">极简</button>
+      <button class="chip-btn chip-btn--sm ${snap.settings.zen_mode ? "is-on" : ""}" id="zenBtn" type="button" data-w="1">极简</button>
     </div>
 
     <div class="hero glass ${heroClass}" id="heroCard">
@@ -114,7 +115,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         <span class="hero-state"><span class="pulse"></span>${heroStateText}</span>
         ${
           !isFree
-            ? `<button class="chip-btn" id="hFree" type="button" data-w="1">自由时间</button>`
+            ? `<button class="chip-btn chip-btn--sm" id="hFree" type="button" data-w="1">自由时间</button>`
             : ""
         }
       </div>
@@ -134,10 +135,10 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         active.target.kind === "task"
           ? `
         <div class="hero-bar">
-          <button class="btn-glass" id="hTaskDone" type="button" data-w="1">勾完并切回自由时间</button>
+          <button class="btn-glass btn-glass--sm" id="hTaskDone" type="button" data-w="1">勾完并切回自由时间</button>
           ${
             activeTaskShortcut
-              ? `<button class="chip-btn is-on" id="hTaskShortcut" type="button">↗ ${esc(activeTaskShortcut.name)}</button>`
+              ? `<button class="chip-btn chip-btn--sm is-on" id="hTaskShortcut" type="button">${icon("externalLink", 12)}<span>${esc(activeTaskShortcut.name)}</span></button>`
               : ""
           }
         </div>
@@ -145,8 +146,9 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
           : activeGoalChecklist
             ? `
         <div class="hero-bar">
-          <button class="btn-glass" id="hGoalCl" type="button">
-            清单：${esc(activeGoalChecklist.checklist.name)} (${activeGoalChecklist.items.filter((i) => i.checked).length}/${activeGoalChecklist.items.length})
+          <button class="btn-glass btn-glass--sm" id="hGoalCl" type="button">
+            ${icon("checkSquare", 14)}
+            <span>清单：${esc(activeGoalChecklist.checklist.name)} (${activeGoalChecklist.items.filter((i) => i.checked).length}/${activeGoalChecklist.items.length})</span>
           </button>
         </div>
       `
@@ -154,7 +156,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       }
 
       <button class="note-line" id="hNote" type="button" data-w="1">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        ${icon("edit", 13)}
         <span>${active.note ? esc(active.note) : "添加备注..."}</span>
       </button>
 
@@ -168,7 +170,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
                   .map(
                     (tv) => `
                   <div class="inline-item">
-                    <button class="chk" data-ism="${esc(tv.task.id)}" type="button" data-w="1"></button>
+                    <button class="chk" data-ism="${esc(tv.task.id)}" type="button" data-w="1" aria-label="完成零碎待办"></button>
                     <span style="font-size:13px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(tv.task.title)}</span>
                     ${tv.task.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
                   </div>
@@ -178,7 +180,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
               : `<span style="font-size:12px; color:var(--ink-3);">零碎待办已清空</span>`
           }
           <div>
-            <button class="chip-btn" id="hAddSmall" type="button" data-w="1">+ 记一条零碎待办</button>
+            <button class="chip-btn chip-btn--sm" id="hAddSmall" type="button" data-w="1">${icon("plus", 13)}<span>记一条零碎待办</span></button>
           </div>
         </div>
       `
@@ -190,7 +192,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       <span>切换活动</span>
       <div class="sec-actions zen-hide">
         <span class="sec-sub">点卡片直接开始</span>
-        <button class="chip-btn" id="homeAddGoal" type="button" data-w="1" style="height:24px; padding:0 9px;">+ 目标</button>
+        <button class="chip-btn chip-btn--sm" id="homeAddGoal" type="button" data-w="1">${icon("plus", 12)}<span>目标</span></button>
       </div>
     </div>
 
@@ -212,7 +214,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       <span>今日任务</span>
       <div class="sec-actions zen-hide">
         <span class="sec-sub">勾选完成 · 点标题计时</span>
-        <button class="chip-btn" id="homeAddTask" type="button" data-w="1" style="height:24px; padding:0 9px;">+ 任务</button>
+        <button class="chip-btn chip-btn--sm" id="homeAddTask" type="button" data-w="1">${icon("plus", 12)}<span>任务</span></button>
       </div>
     </div>
 
@@ -227,24 +229,24 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
             <div class="task-row ${isNow ? "is-now" : ""}">
               <button class="chk" data-tc="${esc(t.id)}" type="button" data-w="1" aria-label="完成任务"></button>
               <button class="task-body" data-tb="${esc(t.id)}" type="button" data-w="1">
-                <div class="task-name">${esc(t.title)}</div>
+                <div class="task-name"><span class="task-name-text">${esc(t.title)}</span></div>
                 <div class="task-sub zen-hide">
                   ${sched ? `<span>${esc(sched)}</span>` : ""}
                   ${t.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
                   ${t.paused_snapshot ? `<span class="badge badge--mist">${esc(fmtTimerStateBrief(t.paused_snapshot.timer_state))}</span>` : ""}
                   ${tv.tracked_secs_total > 0 ? `<span class="badge badge--jade">已记 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
-                  ${sc ? `<span class="badge">↗ ${esc(sc.name)}</span>` : ""}
+                  ${sc ? `<span class="badge">${icon("externalLink", 11)}<span>${esc(sc.name)}</span></span>` : ""}
                 </div>
               </button>
-              <button class="tile-more zen-hide" data-tm="${esc(t.id)}" type="button" data-w="1" aria-label="编辑任务">⋯</button>
+              <button class="tile-more zen-hide" data-tm="${esc(t.id)}" type="button" data-w="1" aria-label="编辑任务">${icon("moreHoriz", 16)}</button>
             </div>
           `;
         })
         .join("")}
       <div class="task-row ${active.target.kind === "small_tasks" ? "is-now" : ""}">
-        <span class="chk" style="border-style:dashed; pointer-events:none; color:var(--ink-3); font-size:11px;">≡</span>
+        <span class="chk chk--static">${icon("list", 13)}</span>
         <button class="task-body" id="homeSmallTasksRow" type="button" data-w="1">
-          <div class="task-name">零碎待办</div>
+          <div class="task-name"><span class="task-name-text">零碎待办</span></div>
           <div class="task-sub zen-hide">
             <span>${snap.small_tasks.length} 项待处理 · 点击切入并展开勾选</span>
             ${snap.builtin.small_tasks_secs_today > 0 ? `<span class="badge">今日 ${fmtMins(Math.round(snap.builtin.small_tasks_secs_today / 60))}</span>` : ""}
@@ -263,7 +265,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
           .map(
             (cv) => `
           <button class="pin-pill glass" data-pin-cl="${esc(cv.checklist.id)}" type="button">
-            <span>☑</span>
+            ${icon("checkSquare", 14)}
             <span>${esc(cv.checklist.name)}</span>
             <span class="sec-sub">${cv.items.filter((i) => i.checked).length}/${cv.items.length}</span>
           </button>
@@ -284,7 +286,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
           .map(
             (nf) => `
           <button class="pin-pill glass" data-pin-nf="${esc(nf.id)}" type="button">
-            <span>▤</span>
+            ${icon("folder", 14)}
             <span>${esc(nf.name)}</span>
           </button>
         `,
@@ -336,7 +338,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       "此刻备注",
       `
         <textarea class="txt" id="activeNoteEd" placeholder="记录这一段在做什么...">${esc(active.note)}</textarea>
-        <button class="btn-fill" id="activeNoteSv" type="button" style="width:100%; margin-top:10px;">保存备注</button>
+        <button class="btn-fill" id="activeNoteSv" type="button" style="width:100%; margin-top:12px;">保存备注</button>
       `,
       (body) => {
         body.querySelector("#activeNoteSv")?.addEventListener("click", async () => {
@@ -385,11 +387,11 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         ctx.openSheet(
           `选择时长 · ${gv.goal.name}`,
           `
-            <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
               ${hintMins.map((m) => `<button class="btn-glass" data-pm="${m}" type="button">${m} 分钟</button>`).join("")}
             </div>
             <div class="field-row">
-              <input class="inp" id="cmInp" type="number" value="30" min="1" style="flex:1;" />
+              <input class="inp" id="cmInp" type="number" inputmode="numeric" value="30" min="1" style="flex:1;" />
               <button class="btn-fill" id="cmGo" type="button">开始</button>
             </div>
           `,
@@ -430,15 +432,15 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       ctx.openSheet(
         gv.goal.name,
         `
-          <button class="sheet-opt" id="gmDone" type="button"><span>标记为已完成</span><span>✓</span></button>
-          <button class="sheet-opt" id="gmUndone" type="button"><span>标记为未完成</span><span>○</span></button>
-          <button class="sheet-opt" id="gmAuto" type="button"><span>恢复自动统计</span><span>↻</span></button>
+          <button class="sheet-opt" id="gmDone" type="button"><span>标记为已完成</span>${icon("check", 16)}</button>
+          <button class="sheet-opt" id="gmUndone" type="button"><span>标记为未完成</span>${icon("circle", 16)}</button>
+          <button class="sheet-opt" id="gmAuto" type="button"><span>恢复自动统计</span>${icon("rotateCcw", 16)}</button>
           ${
             gv.goal.checklist_id
-              ? `<button class="sheet-opt" id="gmCl" type="button"><span>打开关联清单</span><span>☑</span></button>`
+              ? `<button class="sheet-opt" id="gmCl" type="button"><span>打开关联清单</span>${icon("checkSquare", 16)}</button>`
               : ""
           }
-          <button class="sheet-opt" id="gmEdit" type="button"><span>编辑目标设置</span><span>✎</span></button>
+          <button class="sheet-opt" id="gmEdit" type="button"><span>编辑目标设置</span>${icon("edit", 16)}</button>
         `,
         (body) => {
           body.querySelector("#gmDone")?.addEventListener("click", async () => {
@@ -493,8 +495,8 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         ctx.openSheet(
           "继续上次进度？",
           `
-            <button class="sheet-opt" id="trResume" type="button"><span>继续上次进度（${esc(brief)}）</span><span>→</span></button>
-            <button class="sheet-opt" id="trFresh" type="button"><span>重新开始计时</span><span>→</span></button>
+            <button class="sheet-opt" id="trResume" type="button"><span>继续上次进度（${esc(brief)}）</span>${icon("arrowRight", 16)}</button>
+            <button class="sheet-opt" id="trFresh" type="button"><span>重新开始计时</span>${icon("arrowRight", 16)}</button>
           `,
           (body) => {
             body.querySelector("#trResume")?.addEventListener("click", () => {
@@ -542,9 +544,10 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
                       (n) => `
                   <div class="task-row">
                     <button class="task-body" data-pnote="${esc(n.id)}" type="button">
-                      <div class="task-name">${esc(n.title)}</div>
+                      <div class="task-name"><span class="task-name-text">${esc(n.title)}</span></div>
                       <div class="task-sub">${esc(n.content.slice(0, 60))}</div>
                     </button>
+                    <span class="sec-sub">${icon("chevronRight", 15)}</span>
                   </div>
                 `,
                     )
@@ -552,7 +555,10 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
                 : `<div class="empty-row">该目录暂无笔记</div>`
             }
           </div>
-          <button class="btn-fill" id="pnoteNew" type="button" style="width:100%;">+ 新建笔记</button>
+          <div style="display:flex; gap:8px;">
+            ${folder ? `<button class="btn-glass" id="pnoteEditFolder" type="button">${icon("edit", 14)}<span>编辑目录</span></button>` : ""}
+            <button class="btn-fill" id="pnoteNew" type="button" style="flex:1;">${icon("plus", 15)}<span>新建笔记</span></button>
+          </div>
         `,
         (body) => {
           body.querySelectorAll<HTMLButtonElement>("[data-pnote]").forEach((nb) => {
@@ -560,6 +566,9 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
               const note = snap.notes.find((x) => x.id === nb.dataset.pnote);
               if (note) ctx.openNoteEditor(note);
             });
+          });
+          body.querySelector("#pnoteEditFolder")?.addEventListener("click", () => {
+            if (folder) ctx.openNoteFolderEditor(folder);
           });
           body.querySelector("#pnoteNew")?.addEventListener("click", () => {
             ctx.openNoteEditor();
@@ -604,8 +613,8 @@ function renderGoalTile(gv: GoalView, idx: number, snap: SnapshotResponse): stri
           <span class="tile-name">${esc(g.name)}</span>
           ${
             p.completed
-              ? `<button class="badge badge--jade" data-gm="${esc(g.id)}" type="button" style="border:none; cursor:pointer;">完成</button>`
-              : `<button class="tile-more zen-hide" data-gm="${esc(g.id)}" type="button" aria-label="目标选项">⋯</button>`
+              ? `<button class="badge badge--jade badge-btn" data-gm="${esc(g.id)}" type="button">完成</button>`
+              : `<button class="tile-more zen-hide" data-gm="${esc(g.id)}" type="button" aria-label="目标选项">${icon("moreHoriz", 16)}</button>`
           }
         </div>
         <div>

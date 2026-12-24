@@ -11,23 +11,41 @@ import type {
   MainTab,
   MoreSegment,
   RecordsMode,
+  SheetOptions,
   TasksSegment,
   UiContext,
 } from "./context";
 import { formatErrorToast, showCalendarConflictSheet } from "./context";
 import { describeIntervalTarget, esc } from "./format";
 import { formatProjectedDigits, renderHomeView } from "./homeView";
+import { icon } from "./icons";
 import { renderMoreView } from "./moreView";
+import {
+  openConfirmSheet,
+  openDatePickerSheet,
+  openSelectPickerSheet,
+  openTimePickerSheet,
+} from "./pickers";
 import { RecordsController } from "./recordsView";
 import {
   openChecklistDetailSheet,
   openGoalEditorSheet,
   openNoteEditorSheet,
+  openNoteFolderEditorSheet,
   openRepeatingEditorSheet,
   openShortcutEditorSheet,
   openTaskEditorSheet,
 } from "./sheets";
 import { renderTasksView } from "./tasksView";
+
+interface SheetLayer {
+  id: number;
+  maskEl: HTMLElement;
+  sheetEl: HTMLElement;
+  titleEl: HTMLElement;
+  bodyEl: HTMLElement;
+  scrollEl: HTMLElement;
+}
 
 export class InpaceApp {
   readonly store: InpaceStore;
@@ -44,8 +62,13 @@ export class InpaceApp {
   private lastDigitText = "";
   private overdueAnnouncedIntervalId: string | null = null;
   private lastRenderedVersion = -1;
-  private sheetOpen = false;
+
+  private sheetStack: SheetLayer[] = [];
+  private nextSheetId = 1;
   private setupOpen = false;
+  private setupCanClose = false;
+  private pushedHistoryCount = 0;
+  private ignorePopstateCount = 0;
 
   private shellEl!: HTMLElement;
   private connBarEl!: HTMLElement;
@@ -61,9 +84,7 @@ export class InpaceApp {
   private moreBodyEl!: HTMLElement;
   private rangeBarEl!: HTMLElement;
   private bottomNavEl!: HTMLElement;
-  private sheetMaskEl!: HTMLElement;
-  private sheetTitleEl!: HTMLElement;
-  private sheetBodyEl!: HTMLElement;
+  private sheetHostEl!: HTMLElement;
   private setupOverlayEl!: HTMLElement;
 
   constructor(root: HTMLElement) {
@@ -81,7 +102,7 @@ export class InpaceApp {
   mount(): void {
     this.root.innerHTML = `
       <div class="wallpaper" aria-hidden="true">
-        <img src="/wallpaper.webp" alt="" />
+        <img src="/wallpaper.webp" alt="" decoding="async" />
       </div>
 
       <div class="shell" id="shell">
@@ -89,7 +110,7 @@ export class InpaceApp {
 
         <div class="conn-bar" id="connBar" role="alert">
           <span id="connText"></span>
-          <button class="chip-btn" id="connAction" type="button" style="height:24px;">重连</button>
+          <button class="chip-btn chip-btn--sm" id="connAction" type="button">重连</button>
         </div>
 
         <div class="toast" id="toast" role="status"></div>
@@ -136,33 +157,24 @@ export class InpaceApp {
 
         <nav class="bottom-nav" id="bNav" aria-label="主导航">
           <button class="nav-btn is-active" data-t="home" type="button">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            ${icon("clock", 19)}
             <span>此刻</span>
           </button>
           <button class="nav-btn" data-t="tasks" type="button">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            ${icon("checkSquare", 19)}
             <span>待办</span>
           </button>
           <button class="nav-btn" data-t="records" type="button">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
+            ${icon("pieChart", 19)}
             <span>记录</span>
           </button>
           <button class="nav-btn" data-t="more" type="button">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            ${icon("moreHoriz", 19)}
             <span>更多</span>
           </button>
         </nav>
 
-        <div class="sheet-mask" id="sheetMask" role="dialog" aria-modal="true">
-          <div class="sheet">
-            <div class="sheet-bar"></div>
-            <div class="sheet-head">
-              <span id="sheetTitle"></span>
-              <button class="chip-btn" id="sheetClose" type="button">关闭</button>
-            </div>
-            <div id="sheetBody"></div>
-          </div>
-        </div>
+        <div class="sheet-host" id="sheetHost"></div>
 
         <div class="setup-overlay" id="setupOverlay" style="display:none;"></div>
       </div>
@@ -182,12 +194,11 @@ export class InpaceApp {
     this.moreBodyEl = this.q("#moreBody");
     this.rangeBarEl = this.q("#rangeBar");
     this.bottomNavEl = this.q("#bNav");
-    this.sheetMaskEl = this.q("#sheetMask");
-    this.sheetTitleEl = this.q("#sheetTitle");
-    this.sheetBodyEl = this.q("#sheetBody");
+    this.sheetHostEl = this.q("#sheetHost");
     this.setupOverlayEl = this.q("#setupOverlay");
 
     this.bindChromeEvents();
+    this.bindKeyboardAdaptation();
 
     this.store.subscribe((state) => {
       this.onStoreChange(state);
@@ -225,8 +236,13 @@ export class InpaceApp {
     return {
       store: this.store,
       toast: (msg) => this.toast(msg),
-      openSheet: (title, html, onMount) => this.openSheet(title, html, onMount),
-      closeSheet: () => this.closeSheet(),
+      openSheet: (title, html, onMount, opts) => this.openSheet(title, html, onMount, opts),
+      closeSheet: () => this.closeSheet(false),
+      closeAllSheets: () => this.closeAllSheets(),
+      openSelectPicker: (opts) => openSelectPickerSheet(this.ctx(), opts),
+      openDatePicker: (opts) => openDatePickerSheet(this.ctx(), opts),
+      openTimePicker: (opts) => openTimePickerSheet(this.ctx(), opts),
+      openConfirm: (opts) => openConfirmSheet(this.ctx(), opts),
       canWrite: () => this.canWrite(),
       runWrite: (action, successToast) => this.runWrite(action, successToast),
       completeTaskWithConflict: (id, backFree) => this.completeTaskWithConflict(id, backFree),
@@ -238,6 +254,7 @@ export class InpaceApp {
       openChecklistDetail: (id) => openChecklistDetailSheet(this.ctx(), id),
       openRepeatingEditor: (rep) => openRepeatingEditorSheet(this.ctx(), rep),
       openNoteEditor: (note) => openNoteEditorSheet(this.ctx(), note),
+      openNoteFolderEditor: (folder) => openNoteFolderEditorSheet(this.ctx(), folder),
       openShortcutEditor: (sc) => openShortcutEditorSheet(this.ctx(), sc),
       refreshRecordsView: (opts) => {
         this.syncRangeBar();
@@ -302,16 +319,31 @@ export class InpaceApp {
       }
     });
 
-    this.q("#sheetClose").addEventListener("click", () => this.closeSheet());
-    this.sheetMaskEl.addEventListener("click", (e) => {
-      if (e.target === this.sheetMaskEl) this.closeSheet();
+    // Android hardware back / browser back dismisses topmost modal layer cleanly without leaking history.
+    window.addEventListener("popstate", () => {
+      if (this.ignorePopstateCount > 0) {
+        this.ignorePopstateCount -= 1;
+        return;
+      }
+      if (this.pushedHistoryCount > 0) {
+        this.pushedHistoryCount -= 1;
+      }
+      if (this.setupOpen && this.setupCanClose) {
+        this.closeConnectionSetup(true);
+        return;
+      }
+      if (this.sheetStack.length > 0) {
+        this.closeSheet(true);
+      }
     });
 
-    // Android hardware back / browser back dismisses open bottom sheet cleanly.
-    window.addEventListener("popstate", () => {
-      if (this.sheetOpen) {
-        this.sheetOpen = false;
-        this.sheetMaskEl.classList.remove("is-open");
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (this.setupOpen && this.setupCanClose) {
+          this.closeConnectionSetup();
+        } else if (this.sheetStack.length > 0) {
+          this.closeSheet(false);
+        }
       }
     });
 
@@ -326,6 +358,51 @@ export class InpaceApp {
     });
   }
 
+  private bindKeyboardAdaptation(): void {
+    const isTextControl = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA";
+    };
+
+    const syncViewportKeyboard = () => {
+      const vv = window.visualViewport;
+      const shrunk = vv ? window.innerHeight - vv.height > 120 : false;
+      const activeText = isTextControl(document.activeElement);
+      this.shellEl.classList.toggle("is-kbd-open", shrunk || activeText);
+    };
+
+    window.visualViewport?.addEventListener("resize", syncViewportKeyboard);
+    document.addEventListener("focusin", (e) => {
+      if (isTextControl(e.target)) {
+        this.shellEl.classList.add("is-kbd-open");
+      }
+    });
+    document.addEventListener("focusout", () => {
+      window.setTimeout(syncViewportKeyboard, 60);
+    });
+  }
+
+  private pushHistoryLayer(tag: string): void {
+    try {
+      history.pushState({ inpaceLayer: tag }, "");
+      this.pushedHistoryCount += 1;
+    } catch {
+      // Ignore history pushState limitations in restricted WebViews.
+    }
+  }
+
+  private popHistoryLayer(): void {
+    if (this.pushedHistoryCount <= 0) return;
+    this.pushedHistoryCount -= 1;
+    this.ignorePopstateCount += 1;
+    try {
+      history.back();
+    } catch {
+      this.ignorePopstateCount = Math.max(0, this.ignorePopstateCount - 1);
+    }
+  }
+
   private onStoreChange(state: InpaceStoreState): void {
     this.renderBanner(state);
     const snap = state.snapshot;
@@ -334,7 +411,7 @@ export class InpaceApp {
       this.records.invalidateCaches();
       this.overdueAnnouncedIntervalId = null;
     }
-    this.renderCurrentTab();
+    this.renderCurrentTab(true);
   }
 
   private renderBanner(state: InpaceStoreState): void {
@@ -379,10 +456,11 @@ export class InpaceApp {
     });
     this.scrollEl.scrollTop = 0;
     this.syncRangeBar();
-    this.renderCurrentTab();
+    this.renderCurrentTab(false);
   }
 
-  private renderCurrentTab(): void {
+  private renderCurrentTab(preserveScroll: boolean): void {
+    const prevScroll = preserveScroll ? this.scrollEl.scrollTop : 0;
     const ctx = this.ctx();
     if (this.tab === "home") {
       renderHomeView(this.homeEl, ctx);
@@ -393,6 +471,9 @@ export class InpaceApp {
       void this.records.render(this.recTitleEl, this.recOffsetEl, this.recMainEl, ctx);
     } else {
       renderMoreView(this.moreBodyEl, this.moreSeg, ctx);
+    }
+    if (preserveScroll) {
+      this.scrollEl.scrollTop = prevScroll;
     }
   }
 
@@ -463,25 +544,160 @@ export class InpaceApp {
     }
   }
 
-  private openSheet(title: string, html: string, onMount?: (body: HTMLElement) => void): void {
-    this.sheetTitleEl.textContent = title;
-    this.sheetBodyEl.innerHTML = html;
-    this.sheetMaskEl.classList.add("is-open");
-    if (!this.sheetOpen) {
-      this.sheetOpen = true;
-      try {
-        history.pushState({ inpaceSheet: true }, "");
-      } catch {
-        // Ignore history pushState limitations in restricted WebViews.
+  private openSheet(
+    title: string,
+    html: string,
+    onMount?: (body: HTMLElement) => void,
+    opts: SheetOptions = {},
+  ): void {
+    const shouldStack = Boolean(opts.stack);
+
+    // Non-stacked call replaces the root sheet smoothly in place (closing any stacked overlays above it).
+    if (!shouldStack && this.sheetStack.length > 0) {
+      while (this.sheetStack.length > 1) {
+        this.closeSheet(false);
       }
+      const rootLayer = this.sheetStack[0];
+      rootLayer.titleEl.textContent = title;
+      rootLayer.bodyEl.innerHTML = html;
+      rootLayer.scrollEl.scrollTop = 0;
+      onMount?.(rootLayer.bodyEl);
+      return;
     }
-    onMount?.(this.sheetBodyEl);
+
+    // Dim the current topmost sheet when pushing a stacked overlay (picker / confirm).
+    const prevTop = this.sheetStack[this.sheetStack.length - 1];
+    if (prevTop) {
+      prevTop.maskEl.classList.add("is-behind");
+    }
+
+    const id = this.nextSheetId++;
+    const depth = this.sheetStack.length;
+    const maskEl = document.createElement("div");
+    maskEl.className = "sheet-mask";
+    maskEl.setAttribute("role", "dialog");
+    maskEl.setAttribute("aria-modal", "true");
+    maskEl.style.zIndex = String(40 + depth * 2);
+
+    maskEl.innerHTML = `
+      <div class="sheet">
+        <div class="sheet-chrome">
+          <div class="sheet-bar"></div>
+          <div class="sheet-head">
+            <span class="sheet-title"></span>
+            <button class="chip-btn chip-btn--sm" data-sheet-close type="button" aria-label="关闭">
+              ${icon("x", 14)}
+              <span>关闭</span>
+            </button>
+          </div>
+        </div>
+        <div class="sheet-scroll">
+          <div class="sheet-body"></div>
+        </div>
+      </div>
+    `;
+
+    const sheetEl = maskEl.querySelector<HTMLElement>(".sheet")!;
+    const chromeEl = maskEl.querySelector<HTMLElement>(".sheet-chrome")!;
+    const titleEl = maskEl.querySelector<HTMLElement>(".sheet-title")!;
+    const scrollEl = maskEl.querySelector<HTMLElement>(".sheet-scroll")!;
+    const bodyEl = maskEl.querySelector<HTMLElement>(".sheet-body")!;
+    const closeBtn = maskEl.querySelector<HTMLButtonElement>("[data-sheet-close]")!;
+
+    titleEl.textContent = title;
+    bodyEl.innerHTML = html;
+
+    const layer: SheetLayer = { id, maskEl, sheetEl, titleEl, bodyEl, scrollEl };
+    this.sheetStack.push(layer);
+    this.sheetHostEl.appendChild(maskEl);
+
+    closeBtn.addEventListener("click", () => {
+      if (this.sheetStack[this.sheetStack.length - 1]?.id === id) {
+        this.closeSheet(false);
+      }
+    });
+    maskEl.addEventListener("click", (e) => {
+      if (e.target === maskEl && this.sheetStack[this.sheetStack.length - 1]?.id === id) {
+        this.closeSheet(false);
+      }
+    });
+
+    this.attachSheetDragDismiss(layer, chromeEl);
+    this.pushHistoryLayer(`sheet-${id}`);
+
+    // Trigger slide-up transition on next animation frame.
+    void maskEl.offsetHeight;
+    maskEl.classList.add("is-open");
+
+    onMount?.(bodyEl);
   }
 
-  private closeSheet(): void {
-    if (!this.sheetOpen) return;
-    this.sheetOpen = false;
-    this.sheetMaskEl.classList.remove("is-open");
+  private attachSheetDragDismiss(layer: SheetLayer, handleEl: HTMLElement): void {
+    let startY = 0;
+    let deltaY = 0;
+    let dragging = false;
+
+    handleEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if ((e.target as HTMLElement).closest("button")) return;
+        if (e.touches.length !== 1) return;
+        startY = e.touches[0].clientY;
+        deltaY = 0;
+        dragging = true;
+        layer.sheetEl.classList.add("is-dragging");
+      },
+      { passive: true },
+    );
+
+    handleEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!dragging || e.touches.length !== 1) return;
+        deltaY = Math.max(0, e.touches[0].clientY - startY);
+        layer.sheetEl.style.transform = `translateY(${deltaY}px)`;
+      },
+      { passive: true },
+    );
+
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      layer.sheetEl.classList.remove("is-dragging");
+      layer.sheetEl.style.transform = "";
+      if (deltaY > 72 && this.sheetStack[this.sheetStack.length - 1]?.id === layer.id) {
+        this.closeSheet(false);
+      }
+    };
+
+    handleEl.addEventListener("touchend", endDrag, { passive: true });
+    handleEl.addEventListener("touchcancel", endDrag, { passive: true });
+  }
+
+  private closeSheet(fromPopstate: boolean): void {
+    const layer = this.sheetStack.pop();
+    if (!layer) return;
+
+    const nextTop = this.sheetStack[this.sheetStack.length - 1];
+    if (nextTop) {
+      nextTop.maskEl.classList.remove("is-behind");
+    }
+
+    layer.maskEl.classList.remove("is-open");
+    layer.maskEl.classList.add("is-closing");
+    window.setTimeout(() => {
+      layer.maskEl.remove();
+    }, 260);
+
+    if (!fromPopstate) {
+      this.popHistoryLayer();
+    }
+  }
+
+  private closeAllSheets(): void {
+    while (this.sheetStack.length > 0) {
+      this.closeSheet(false);
+    }
   }
 
   private toast(msg: string): void {
@@ -496,17 +712,22 @@ export class InpaceApp {
   }
 
   private openConnectionSetup(initialErr?: string): void {
+    const wasOpen = this.setupOpen;
     this.setupOpen = true;
-    this.syncRangeBar();
     const cfg = loadConnectionConfig();
-    const canClose = Boolean(this.store.getState().snapshot);
+    this.setupCanClose = Boolean(this.store.getState().snapshot);
+    this.syncRangeBar();
+
+    if (!wasOpen && this.setupCanClose) {
+      this.pushHistoryLayer("setup");
+    }
 
     this.setupOverlayEl.style.display = "flex";
     this.setupOverlayEl.innerHTML = `
       <div class="setup-card glass">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
           <div class="setup-title" style="margin:0;">连接 Inpace 服务</div>
-          ${canClose ? `<button class="chip-btn" id="setupCancel" type="button">关闭</button>` : ""}
+          ${this.setupCanClose ? `<button class="chip-btn chip-btn--sm" id="setupCancel" type="button">${icon("x", 14)}<span>关闭</span></button>` : ""}
         </div>
         <p class="setup-sub">
           Inpace 以服务端为唯一事实源。填入已部署的 <code>inpace-server</code> 地址与访问令牌即可开始 24/7 时间流。
@@ -514,11 +735,11 @@ export class InpaceApp {
         <div class="setup-err" id="setupErr" style="display:${initialErr ? "block" : "none"};">${esc(initialErr ?? "")}</div>
         <div class="field">
           <label class="field-label" for="setupUrl">服务器地址</label>
-          <input class="inp" id="setupUrl" type="url" placeholder="https://inpace.example.com" value="${esc(cfg.serverUrl)}" />
+          <input class="inp" id="setupUrl" type="url" inputmode="url" autocomplete="url" placeholder="https://inpace.example.com" value="${esc(cfg.serverUrl)}" />
         </div>
         <div class="field">
           <label class="field-label" for="setupTok">访问令牌（Bearer Token，开发模式可留空）</label>
-          <input class="inp" id="setupTok" type="password" placeholder="INPACE_API_TOKEN" value="${esc(cfg.token ?? "")}" />
+          <input class="inp" id="setupTok" type="password" autocomplete="current-password" placeholder="INPACE_API_TOKEN" value="${esc(cfg.token ?? "")}" />
         </div>
         <button class="btn-fill" id="setupGo" type="button" style="width:100%; margin-top:6px;">连接并同步</button>
       </div>
@@ -563,11 +784,17 @@ export class InpaceApp {
     });
   }
 
-  private closeConnectionSetup(): void {
+  private closeConnectionSetup(fromPopstate = false): void {
+    if (!this.setupOpen) return;
+    const hadHistory = this.setupCanClose;
     this.setupOpen = false;
+    this.setupCanClose = false;
     this.setupOverlayEl.style.display = "none";
+    if (!fromPopstate && hadHistory) {
+      this.popHistoryLayer();
+    }
     this.syncRangeBar();
-    this.renderCurrentTab();
+    this.renderCurrentTab(true);
   }
 
   private startClockLoop(): void {

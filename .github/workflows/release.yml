@@ -104,14 +104,11 @@ jobs:
           npm ci
           npm test
 
-      - name: Initialize Tauri Android project and configure SDK 36
+      - name: Initialize Tauri Android project and configure SDK 36 & dark edge-to-edge theme
         working-directory: apps/client
         run: |
           npx tauri android init --ci
-          GRADLE_FILE="src-tauri/gen/android/app/build.gradle.kts"
-          sed -i 's/compileSdk = [0-9]\+/compileSdk = 36/' "$GRADLE_FILE"
-          sed -i 's/targetSdk = [0-9]\+/targetSdk = 36/' "$GRADLE_FILE"
-          sed -i 's/manifestPlaceholders\["usesCleartextTraffic"\] = "false"/manifestPlaceholders["usesCleartextTraffic"] = "true"/' "$GRADLE_FILE"
+          npm run tauri:android:configure
 
       - name: Build unsigned release APK (arm64-v8a)
         working-directory: apps/client
@@ -237,12 +234,18 @@ jobs:
           2. Install \`inpace-${TAG}-android-arm64.apk\` on your Android phone, open **Inpace**, and configure your server URL + \`INPACE_API_TOKEN\`.
           EOF
 
+          PRERELEASE_ARGS=()
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_ARGS=(--prerelease)
+          fi
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
-            gh release edit "${TAG}" --draft=false --title "Inpace ${TAG}" --notes-file /tmp/release-notes.md
+            gh release edit "${TAG}" --draft=false "${PRERELEASE_ARGS[@]}" --title "Inpace ${TAG}" --notes-file /tmp/release-notes.md
           else
             gh release create "${TAG}" \
               --target "${GITHUB_SHA}" \
+              "${PRERELEASE_ARGS[@]}" \
               --title "Inpace ${TAG}" \
               --notes-file /tmp/release-notes.md \
               release-assets/*

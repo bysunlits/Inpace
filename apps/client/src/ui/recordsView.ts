@@ -3,7 +3,6 @@ import type { RecordsMode, UiContext } from "./context";
 import {
   COLOR_JADE,
   COLOR_MIST,
-  COLOR_REST,
   COLOR_SAGE,
   COLOR_SAND,
   COLOR_SKY,
@@ -18,6 +17,7 @@ import {
   logicalDateOfMs,
   resolveGoalColor,
 } from "./format";
+import { icon } from "./icons";
 
 const DAY_MS = 86_400_000;
 
@@ -67,7 +67,7 @@ export class RecordsController {
     offsetEl.textContent = fmtOffsetRange(snap.settings.day_start_offset_seconds);
 
     if (this.mode === "list") {
-      titleEl.textContent = "向上滑动查看更早记录";
+      titleEl.textContent = "时间轴 · 点击切点编辑备注";
       await this.renderTimeline(mainEl, snap, ctx, opts);
     } else if (this.mode === "calendar") {
       titleEl.textContent = `${this.calYear}年${this.calMonth}月`;
@@ -132,7 +132,7 @@ export class RecordsController {
 
     let html = `
       <div style="display:flex; justify-content:center; margin-bottom:2px;">
-        <button class="chip-btn" id="tlLoadMore" type="button">加载更早 7 天（当前 ${this.daysBack} 天）</button>
+        <button class="chip-btn chip-btn--sm" id="tlLoadMore" type="button">加载更早 7 天（当前 ${this.daysBack} 天）</button>
       </div>
       <div class="tl-sheet glass">
     `;
@@ -149,7 +149,8 @@ export class RecordsController {
           spanById.set(`${sp.interval.id}_${sp.start_ms}`, sp);
           const meta = describeIntervalTarget(sp.interval.target, snap);
           const mins = Math.max(1, Math.round(sp.duration_ms / 60_000));
-          const durLabel = sp.duration_ms < 60_000 ? `${Math.max(0, Math.round(sp.duration_ms / 1000))}s` : fmtMins(mins);
+          const durLabel =
+            sp.duration_ms < 60_000 ? `${Math.max(0, Math.round(sp.duration_ms / 1000))}s` : fmtMins(mins);
           const h = Math.round(Math.min(168, Math.max(22, 16 + Math.pow(mins, 0.76) * 2.0)));
           const glow = meta.isRest ? "transparent" : `${meta.color}55`;
           const startStr = fmtHHMM(sp.start_ms, tz);
@@ -188,7 +189,7 @@ export class RecordsController {
           `备注 · ${meta.title} (${startStr})`,
           `
             <textarea class="txt" id="spNoteEd" placeholder="添加或修改该段备注...">${esc(sp.interval.note)}</textarea>
-            <button class="btn-fill" id="spNoteSv" type="button" style="width:100%; margin-top:10px;">保存备注</button>
+            <button class="btn-fill" id="spNoteSv" type="button" style="width:100%; margin-top:12px;">保存备注</button>
           `,
           (body) => {
             body.querySelector("#spNoteSv")?.addEventListener("click", async () => {
@@ -213,7 +214,7 @@ export class RecordsController {
       requestAnimationFrame(() => {
         const anchor = document.getElementById(`tlDay_${targetDay}`);
         if (anchor) {
-          anchor.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "start" });
+          anchor.scrollIntoView({ behavior: "auto", block: "start" });
         }
       });
     }
@@ -302,9 +303,9 @@ export class RecordsController {
       <div class="tl-sheet glass" style="gap:10px; margin-bottom:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div style="display:flex; align-items:center; gap:8px;">
-            <button class="chip-btn" id="calPrev" type="button" style="height:26px; padding:0 9px;">‹</button>
+            <button class="chip-btn chip-btn--sm" id="calPrev" type="button" aria-label="上个月">${icon("chevronLeft", 15)}</button>
             <span style="font-size:13.5px; font-weight:600;">${year} 年 ${month} 月</span>
-            <button class="chip-btn" id="calNext" type="button" style="height:26px; padding:0 9px;">›</button>
+            <button class="chip-btn chip-btn--sm" id="calNext" type="button" aria-label="下个月">${icon("chevronRight", 15)}</button>
           </div>
           <span class="sec-sub">当日专注 ${fmtMins(totalFocusMins)}</span>
         </div>
@@ -318,7 +319,7 @@ export class RecordsController {
             <span style="font-weight:600;">${esc(fmtRelativeDayLabel(selIso, snap.logical_date))}</span>
             ${selMarkers.map((m) => `<span class="badge badge--sand" style="margin-left:6px;">${esc(m.title)}</span>`).join("")}
           </div>
-          <button class="chip-btn is-on" id="jumpTlBtn" type="button">在时间轴查看</button>
+          <button class="chip-btn chip-btn--sm is-on" id="jumpTlBtn" type="button">在时间轴查看</button>
         </div>
         ${
           selList.length
@@ -370,7 +371,6 @@ export class RecordsController {
     });
 
     mainEl.querySelector("#jumpTlBtn")?.addEventListener("click", () => {
-      // Ensure timeline window reaches back to selectedDateIso.
       const todayMs = Date.parse(`${snap.logical_date}T00:00:00Z`);
       const selMs = Date.parse(`${selIso}T00:00:00Z`);
       const diffDays = Math.max(1, Math.ceil((todayMs - selMs) / DAY_MS) + 2);
@@ -511,7 +511,7 @@ export class RecordsController {
       </div>
       ${renderGroup("目标（Goals）", fmtMins(goalMins), goalRows, "暂无目标投入")}
       ${renderGroup("任务（Tasks）", fmtMins(taskMins), taskRows, "暂无任务投入")}
-      ${renderGroup("休息与空闲", "", otherRows.map((r) => ({ ...r, color: COLOR_REST })), "暂无记录")}
+      ${renderGroup("休息与空闲", "", otherRows, "暂无记录")}
     `;
   }
 }

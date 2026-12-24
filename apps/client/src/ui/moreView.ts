@@ -1,7 +1,80 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { openExternalUri } from "../platform/config";
 import type { DefaultTaskTimer } from "../types/inpace";
-import type { MoreSegment, UiContext } from "./context";
+import type { MoreSegment, SelectOption, UiContext } from "./context";
 import { esc, fmtHHMM, fmtMins, resolveGoalColor } from "./format";
+import { icon } from "./icons";
+import { renderGlassSelectButton } from "./pickers";
+
+const OFFSET_OPTIONS: SelectOption[] = [
+  { value: "0", label: "00:00", sub: "自然日 00:00 – 23:59" },
+  { value: "7200", label: "02:00", sub: "02:00 – 次日 01:59" },
+  { value: "10800", label: "03:00", sub: "03:00 – 次日 02:59" },
+  { value: "14400", label: "04:00", sub: "04:00 – 次日 03:59（推荐夜猫子）" },
+  { value: "18000", label: "05:00", sub: "05:00 – 次日 04:59" },
+  { value: "21600", label: "06:00", sub: "06:00 – 次日 05:59" },
+];
+
+const BASE_TIMEZONES = [
+  { value: "Asia/Shanghai", label: "Asia/Shanghai", sub: "中国标准时间 (UTC+8)" },
+  { value: "Asia/Tokyo", label: "Asia/Tokyo", sub: "日本标准时间 (UTC+9)" },
+  { value: "UTC", label: "UTC", sub: "协调世界时 (UTC+0)" },
+  { value: "America/Los_Angeles", label: "America/Los_Angeles", sub: "太平洋时间 (PT)" },
+  { value: "America/New_York", label: "America/New_York", sub: "美东时间 (ET)" },
+  { value: "Europe/London", label: "Europe/London", sub: "伦敦时间 (GMT/BST)" },
+];
+
+const BREAK_OPTIONS: SelectOption[] = [
+  { value: "180", label: "3 分钟", sub: "短休恢复" },
+  { value: "300", label: "5 分钟", sub: "经典番茄休息" },
+  { value: "600", label: "10 分钟", sub: "中场放松" },
+  { value: "900", label: "15 分钟", sub: "深度长休" },
+];
+
+const TASK_TIMER_OPTIONS: SelectOption[] = [
+  { value: "stopwatch", label: "正计时", sub: "从 00:00 正向记录投入时长" },
+  { value: "fixed:1500", label: "倒计时 25 分钟", sub: "经典番茄倒计时，到点转超时" },
+  { value: "fixed:2700", label: "倒计时 45 分钟", sub: "深度专注块倒计时" },
+];
+
+const SMALL_TIMER_OPTIONS: SelectOption[] = [
+  { value: "stopwatch", label: "正计时", sub: "逐项勾选，自然累计时长" },
+  { value: "fixed:900", label: "倒计时 15 分钟", sub: "限定 15 分钟速清杂务" },
+  { value: "fixed:1500", label: "倒计时 25 分钟", sub: "限定 25 分钟批处理待办" },
+];
+
+const CAL_THRESHOLD_OPTIONS: SelectOption[] = [
+  { value: "3", label: "仅高优先 (≥ 3)", sub: "仅 Priority ≥ 3 的日历日程自动上主页" },
+  { value: "2", label: "普通及以上 (≥ 2)", sub: "普通与高优先日程上主页，低优先进零碎待办" },
+  { value: "1", label: "低及以上 (≥ 1)", sub: "全部带优先级的日程上主页" },
+];
+
+async function copyTextReliable(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below for non-HTTPS WebViews.
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "true");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 export function renderMoreView(
   container: HTMLElement,
@@ -15,7 +88,7 @@ export function renderMoreView(
       <div class="card-list glass">
         <div class="set-row">
           <span>服务器连接</span>
-          <button class="chip-btn is-on" id="mSetupNoSnap" type="button">配置连接</button>
+          <button class="chip-btn chip-btn--sm is-on" id="mSetupNoSnap" type="button">配置连接</button>
         </div>
       </div>
     `;
@@ -29,7 +102,7 @@ export function renderMoreView(
     container.innerHTML = `
       <div class="sec-title">
         <span>清单 (${snap.checklists.length})</span>
-        <button class="chip-btn" id="mAddCl" type="button" data-w="1" style="height:24px; padding:0 9px;">+ 新建</button>
+        <button class="chip-btn chip-btn--sm" id="mAddCl" type="button" data-w="1">${icon("plus", 12)}<span>新建</span></button>
       </div>
       <div class="card-list glass">
         ${
@@ -40,14 +113,14 @@ export function renderMoreView(
                   return `
                     <div class="task-row">
                       <button class="task-body" data-open-cl="${esc(cv.checklist.id)}" type="button">
-                        <div class="task-name">${esc(cv.checklist.name)}</div>
+                        <div class="task-name"><span class="task-name-text">${esc(cv.checklist.name)}</span></div>
                         <div class="task-sub">
                           <span>已完成 ${done}/${cv.items.length}</span>
                           ${cv.checklist.reset_at_day_start ? `<span class="badge">每日重置</span>` : ""}
                           ${cv.checklist.on_home ? `<span class="badge badge--jade">主页</span>` : ""}
                         </div>
                       </button>
-                      <span class="sec-sub">›</span>
+                      <span class="sec-sub">${icon("chevronRight", 15)}</span>
                     </div>
                   `;
                 })
@@ -58,7 +131,7 @@ export function renderMoreView(
 
       <div class="sec-title">
         <span>快捷方式 (${snap.shortcuts.length})</span>
-        <button class="chip-btn" id="mAddSc" type="button" data-w="1" style="height:24px; padding:0 9px;">+ 新建</button>
+        <button class="chip-btn chip-btn--sm" id="mAddSc" type="button" data-w="1">${icon("plus", 12)}<span>新建</span></button>
       </div>
       <div class="card-list glass">
         ${
@@ -69,10 +142,10 @@ export function renderMoreView(
               <div class="task-row">
                 <span class="tile-dot" style="background:${resolveGoalColor(sc.color)};"></span>
                 <button class="task-body" data-run-sc="${esc(sc.uri)}" type="button">
-                  <div class="task-name">${esc(sc.name)}</div>
+                  <div class="task-name"><span class="task-name-text">${esc(sc.name)}</span></div>
                   <div class="task-sub">${esc(sc.uri)}</div>
                 </button>
-                <button class="tile-more" data-edit-sc="${esc(sc.id)}" type="button" data-w="1">⋯</button>
+                <button class="tile-more" data-edit-sc="${esc(sc.id)}" type="button" data-w="1" aria-label="编辑快捷方式">${icon("moreHoriz", 16)}</button>
               </div>
             `,
                 )
@@ -82,12 +155,32 @@ export function renderMoreView(
       </div>
 
       <div class="sec-title">
-        <span>笔记 (${snap.notes.length})</span>
+        <span>笔记与目录 (${snap.notes.length})</span>
         <div class="sec-actions">
-          <button class="chip-btn" id="mAddNf" type="button" data-w="1" style="height:24px; padding:0 9px;">+ 目录</button>
-          <button class="chip-btn" id="mAddNote" type="button" data-w="1" style="height:24px; padding:0 9px;">+ 笔记</button>
+          <button class="chip-btn chip-btn--sm" id="mAddNf" type="button" data-w="1">${icon("plus", 12)}<span>目录</span></button>
+          <button class="chip-btn chip-btn--sm" id="mAddNote" type="button" data-w="1">${icon("plus", 12)}<span>笔记</span></button>
         </div>
       </div>
+      ${
+        snap.note_folders.length
+          ? `
+        <div class="pin-strip">
+          ${snap.note_folders
+            .map((nf) => {
+              const cnt = snap.notes.filter((n) => n.folder_id === nf.id).length;
+              return `
+                <button class="pin-pill glass" data-edit-nf="${esc(nf.id)}" type="button" data-w="1">
+                  ${icon("folder", 14)}
+                  <span>${esc(nf.name)}</span>
+                  <span class="sec-sub">${cnt}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+          : ""
+      }
       <div class="card-list glass">
         ${
           snap.notes.length
@@ -99,12 +192,16 @@ export function renderMoreView(
                   return `
                     <div class="task-row">
                       <button class="task-body" data-edit-note="${esc(n.id)}" type="button">
-                        <div class="task-name">${n.pinned ? "★ " : ""}${esc(n.title)}</div>
+                        <div class="task-name">
+                          ${n.pinned ? `<span style="color:var(--sand);">${icon("star", 13)}</span>` : ""}
+                          <span class="task-name-text">${esc(n.title)}</span>
+                        </div>
                         <div class="task-sub">
                           ${folder ? `<span class="badge">${esc(folder.name)}</span>` : ""}
                           <span>${esc(n.content.slice(0, 50) || "无内容")}</span>
                         </div>
                       </button>
+                      <span class="sec-sub">${icon("chevronRight", 15)}</span>
                     </div>
                   `;
                 })
@@ -123,15 +220,15 @@ export function renderMoreView(
             <label class="field-label" for="ncName">清单名称</label>
             <input class="inp" id="ncName" placeholder="如：晨间启动清单" />
           </div>
-          <div class="set-row" style="padding:8px 2px; border:none;">
-            <span>每日换日自动重置勾选</span>
-            <button type="button" class="sw is-on" id="ncReset"></button>
+          <div class="set-row set-row--plain">
+            <span class="set-label">每日换日自动重置勾选</span>
+            <button type="button" class="sw is-on" id="ncReset" aria-label="每日换日重置"></button>
           </div>
-          <div class="set-row" style="padding:8px 2px; border:none;">
-            <span>在主页底部显示快捷入口</span>
-            <button type="button" class="sw" id="ncHome"></button>
+          <div class="set-row set-row--plain">
+            <span class="set-label">在主页底部显示快捷入口</span>
+            <button type="button" class="sw" id="ncHome" aria-label="主页快捷入口"></button>
           </div>
-          <button class="btn-fill" id="ncSave" type="button" style="width:100%; margin-top:12px;">创建清单</button>
+          <button class="btn-fill" id="ncSave" type="button" style="width:100%; margin-top:14px;">创建清单</button>
         `,
         (body) => {
           const rBtn = body.querySelector<HTMLButtonElement>("#ncReset")!;
@@ -140,7 +237,10 @@ export function renderMoreView(
           hBtn.addEventListener("click", () => hBtn.classList.toggle("is-on"));
           body.querySelector("#ncSave")?.addEventListener("click", async () => {
             const name = body.querySelector<HTMLInputElement>("#ncName")!.value.trim();
-            if (!name) return;
+            if (!name) {
+              ctx.toast("请输入清单名称");
+              return;
+            }
             const ok = await ctx.runWrite(
               () =>
                 ctx.store.createChecklist({
@@ -171,39 +271,12 @@ export function renderMoreView(
       });
     });
 
-    container.querySelector("#mAddNf")?.addEventListener("click", () => {
-      if (!ctx.canWrite()) return;
-      ctx.openSheet(
-        "新建笔记目录",
-        `
-          <div class="field">
-            <label class="field-label" for="nfName">目录名称</label>
-            <input class="inp" id="nfName" placeholder="如：灵感、咖啡、周报" />
-          </div>
-          <div class="set-row" style="padding:8px 2px; border:none;">
-            <span>显示在主页快捷栏</span>
-            <button type="button" class="sw" id="nfHome"></button>
-          </div>
-          <button class="btn-fill" id="nfSave" type="button" style="width:100%; margin-top:12px;">创建目录</button>
-        `,
-        (body) => {
-          const hBtn = body.querySelector<HTMLButtonElement>("#nfHome")!;
-          hBtn.addEventListener("click", () => hBtn.classList.toggle("is-on"));
-          body.querySelector("#nfSave")?.addEventListener("click", async () => {
-            const name = body.querySelector<HTMLInputElement>("#nfName")!.value.trim();
-            if (!name) return;
-            const ok = await ctx.runWrite(
-              () =>
-                ctx.store.createNoteFolder({
-                  name,
-                  on_home: hBtn.classList.contains("is-on"),
-                }),
-              "已新建笔记目录",
-            );
-            if (ok) ctx.closeSheet();
-          });
-        },
-      );
+    container.querySelector("#mAddNf")?.addEventListener("click", () => ctx.openNoteFolderEditor());
+    container.querySelectorAll<HTMLButtonElement>("[data-edit-nf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nf = snap.note_folders.find((x) => x.id === btn.dataset.editNf);
+        if (nf) ctx.openNoteFolderEditor(nf);
+      });
     });
 
     container.querySelector("#mAddNote")?.addEventListener("click", () => ctx.openNoteEditor());
@@ -220,7 +293,7 @@ export function renderMoreView(
     container.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
         <span class="sec-sub">共 ${snap.goals.length} 个目标（含隐藏）</span>
-        <button class="btn-fill" id="mAddGoal" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建目标</button>
+        <button class="btn-fill btn-fill--sm" id="mAddGoal" type="button" data-w="1">${icon("plus", 14)}<span>新建目标</span></button>
       </div>
       <div class="card-list glass">
         ${
@@ -241,14 +314,14 @@ export function renderMoreView(
                     <div class="task-row">
                       <span class="tile-dot" style="background:${col};"></span>
                       <button class="task-body" data-gedit="${esc(g.id)}" type="button">
-                        <div class="task-name">${esc(g.name)}</div>
+                        <div class="task-name"><span class="task-name-text">${esc(g.name)}</span></div>
                         <div class="task-sub">
                           <span>${typeLabel}</span>
                           <span>· ${g.period.kind === "weekly" ? "按周" : "按日"}</span>
                           ${g.hidden ? `<span class="badge">已隐藏</span>` : ""}
                         </div>
                       </button>
-                      <span class="sec-sub">✎</span>
+                      <span class="sec-sub">${icon("edit", 14)}</span>
                     </div>
                   `;
                 })
@@ -291,129 +364,73 @@ export function renderMoreView(
       ? "stopwatch"
       : `fixed:${s.default_small_tasks_timer.seconds}`;
 
-  const offsetOptions = [0, 7200, 10800, 14400, 18000, 21600];
-  const breakOptions = [180, 300, 600, 900];
+  const tzOptions: SelectOption[] = BASE_TIMEZONES.some((o) => o.value === s.timezone)
+    ? BASE_TIMEZONES
+    : [...BASE_TIMEZONES, { value: s.timezone, label: s.timezone, sub: "当前服务端自定义时区" }];
 
   container.innerHTML = `
     <div class="sec-title"><span>服务器连接</span></div>
     <div class="card-list glass">
       <div class="set-row">
-        <div style="min-width:0;">
+        <div style="min-width:0; flex:1;">
           <div style="font-size:13px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ctx.store.api.getBaseUrl())}</div>
           <div class="sec-sub">SSE：${esc(st.streamState)} · 时钟校准 ${st.clockOffsetMs >= 0 ? "+" : ""}${Math.round(st.clockOffsetMs)}ms</div>
         </div>
-        <button class="chip-btn is-on" id="mConnEdit" type="button">配置</button>
+        <button class="chip-btn chip-btn--sm is-on" id="mConnEdit" type="button">配置</button>
       </div>
     </div>
 
     <div class="sec-title"><span>时间流与计时策略</span></div>
     <div class="card-list glass">
       <div class="set-row">
-        <span>每日换日时间</span>
-        <select class="sel" id="sOff" data-w="1">
-          ${offsetOptions
-            .map((sec) => {
-              const h = String(Math.floor(sec / 3600)).padStart(2, "0");
-              return `<option value="${sec}" ${s.day_start_offset_seconds === sec ? "selected" : ""}>${h}:00</option>`;
-            })
-            .join("")}
-        </select>
+        <span class="set-label">每日换日时间</span>
+        ${renderGlassSelectButton({ id: "sOffBtn", options: OFFSET_OPTIONS, value: String(s.day_start_offset_seconds), inline: true, dataWrite: true, ariaLabel: "每日换日时间" })}
       </div>
 
       <div class="set-row">
-        <span>服务端时区</span>
-        <select class="sel" id="sTz" data-w="1">
-          ${["Asia/Shanghai", "Asia/Tokyo", "UTC", "America/Los_Angeles", "America/New_York", "Europe/London"]
-            .concat(
-              [
-                "Asia/Shanghai",
-                "Asia/Tokyo",
-                "UTC",
-                "America/Los_Angeles",
-                "America/New_York",
-                "Europe/London",
-              ].includes(s.timezone)
-                ? []
-                : [s.timezone],
-            )
-            .map((tz) => `<option value="${esc(tz)}" ${s.timezone === tz ? "selected" : ""}>${esc(tz)}</option>`)
-            .join("")}
-        </select>
+        <span class="set-label">服务端时区</span>
+        ${renderGlassSelectButton({ id: "sTzBtn", options: tzOptions, value: s.timezone, inline: true, dataWrite: true, ariaLabel: "服务端时区" })}
       </div>
 
       <div class="set-row">
-        <span>默认休息时长</span>
-        <select class="sel" id="sBrk" data-w="1">
-          ${breakOptions
-            .map(
-              (sec) =>
-                `<option value="${sec}" ${s.default_break_secs === sec ? "selected" : ""}>${Math.round(sec / 60)} 分钟</option>`,
-            )
-            .join("")}
-        </select>
+        <span class="set-label">默认休息时长</span>
+        ${renderGlassSelectButton({ id: "sBrkBtn", options: BREAK_OPTIONS, value: String(s.default_break_secs), inline: true, dataWrite: true, ariaLabel: "默认休息时长" })}
       </div>
 
       <div class="set-row">
-        <span>无结束时间任务默认计时</span>
-        <select class="sel" id="sTaskTimer" data-w="1">
-          <option value="stopwatch" ${taskTimerVal === "stopwatch" ? "selected" : ""}>正计时</option>
-          <option value="fixed:1500" ${taskTimerVal === "fixed:1500" ? "selected" : ""}>倒计时 25 分钟</option>
-          <option value="fixed:2700" ${taskTimerVal === "fixed:2700" ? "selected" : ""}>倒计时 45 分钟</option>
-        </select>
+        <span class="set-label">无结束时间任务默认计时</span>
+        ${renderGlassSelectButton({ id: "sTaskTimerBtn", options: TASK_TIMER_OPTIONS, value: taskTimerVal, inline: true, dataWrite: true, ariaLabel: "无结束时间任务默认计时" })}
       </div>
 
       <div class="set-row">
-        <span>零碎待办默认计时</span>
-        <select class="sel" id="sSmallTimer" data-w="1">
-          <option value="stopwatch" ${smallTimerVal === "stopwatch" ? "selected" : ""}>正计时</option>
-          <option value="fixed:900" ${smallTimerVal === "fixed:900" ? "selected" : ""}>倒计时 15 分钟</option>
-          <option value="fixed:1500" ${smallTimerVal === "fixed:1500" ? "selected" : ""}>倒计时 25 分钟</option>
-        </select>
+        <span class="set-label">零碎待办默认计时</span>
+        ${renderGlassSelectButton({ id: "sSmallTimerBtn", options: SMALL_TIMER_OPTIONS, value: smallTimerVal, inline: true, dataWrite: true, ariaLabel: "零碎待办默认计时" })}
       </div>
 
       <div class="set-row">
-        <span>日历重要度上主页阈值</span>
-        <select class="sel" id="sCalTh" data-w="1">
-          <option value="3" ${s.calendar_importance_threshold === 3 ? "selected" : ""}>仅高优先 (Priority ≥ 3)</option>
-          <option value="2" ${s.calendar_importance_threshold === 2 ? "selected" : ""}>普通及以上 (≥ 2)</option>
-          <option value="1" ${s.calendar_importance_threshold === 1 ? "selected" : ""}>低及以上 (≥ 1)</option>
-        </select>
+        <span class="set-label">日历重要度上主页阈值</span>
+        ${renderGlassSelectButton({ id: "sCalThBtn", options: CAL_THRESHOLD_OPTIONS, value: String(s.calendar_importance_threshold), inline: true, dataWrite: true, ariaLabel: "日历重要度上主页阈值" })}
       </div>
     </div>
 
     <div class="sec-title"><span>日历同步 (aumn-cal) 与维护</span></div>
     <div class="card-list glass">
       <div class="set-row">
-        <span>aumn-cal 状态</span>
-        <span style="font-size:12px; color:${cal?.connected ? "var(--jade)" : "var(--ink-2)"};">${esc(calLabel)}</span>
+        <span class="set-label">aumn-cal 状态</span>
+        <span style="font-size:12px; color:${cal?.connected ? "var(--jade)" : "var(--ink-2)"}; text-align:right;">${esc(calLabel)}</span>
       </div>
       <div class="set-row" style="gap:8px;">
-        <button class="btn-glass" id="sSync" type="button" data-w="1" style="flex:1;">立即同步日历</button>
-        <button class="btn-glass" id="sRoll" type="button" data-w="1" style="flex:1;">检查翻日</button>
+        <button class="btn-glass btn-glass--sm" id="sSync" type="button" data-w="1" style="flex:1;">立即同步日历</button>
+        <button class="btn-glass btn-glass--sm" id="sRoll" type="button" data-w="1" style="flex:1;">检查翻日</button>
       </div>
       <div class="set-row">
-        <button class="btn-glass" id="sBak" type="button" style="width:100%;">导出服务端 JSON 备份</button>
+        <button class="btn-glass btn-glass--sm" id="sBak" type="button" style="width:100%;">${icon("download", 14)}<span>导出服务端 JSON 备份</span></button>
       </div>
     </div>
   `;
 
   container.querySelector("#mConnEdit")?.addEventListener("click", () => {
     ctx.openConnectionSetup();
-  });
-
-  container.querySelector("#sOff")?.addEventListener("change", (e) => {
-    const val = Number((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(() => ctx.store.patchSettings({ day_start_offset_seconds: val }), "已更新每日换日时间");
-  });
-
-  container.querySelector("#sTz")?.addEventListener("change", (e) => {
-    const val = (e.target as HTMLSelectElement).value;
-    void ctx.runWrite(() => ctx.store.patchSettings({ timezone: val }), "已更新时区");
-  });
-
-  container.querySelector("#sBrk")?.addEventListener("change", (e) => {
-    const val = Number((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(() => ctx.store.patchSettings({ default_break_secs: val }), "已更新默认休息时长");
   });
 
   const parseTimerSelect = (v: string): DefaultTaskTimer => {
@@ -423,25 +440,91 @@ export function renderMoreView(
     return { kind: "stopwatch" };
   };
 
-  container.querySelector("#sTaskTimer")?.addEventListener("change", (e) => {
-    const val = parseTimerSelect((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(() => ctx.store.patchSettings({ default_task_timer: val }), "已更新任务默认计时");
+  container.querySelector("#sOffBtn")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openSelectPicker({
+      title: "每日换日时间",
+      value: String(s.day_start_offset_seconds),
+      options: OFFSET_OPTIONS,
+      onSelect: (val) => {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ day_start_offset_seconds: Number(val) }),
+          "已更新每日换日时间",
+        );
+      },
+    });
   });
 
-  container.querySelector("#sSmallTimer")?.addEventListener("change", (e) => {
-    const val = parseTimerSelect((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(
-      () => ctx.store.patchSettings({ default_small_tasks_timer: val }),
-      "已更新零碎待办默认计时",
-    );
+  container.querySelector("#sTzBtn")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openSelectPicker({
+      title: "服务端时区",
+      value: s.timezone,
+      options: tzOptions,
+      onSelect: (val) => {
+        void ctx.runWrite(() => ctx.store.patchSettings({ timezone: val }), "已更新时区");
+      },
+    });
   });
 
-  container.querySelector("#sCalTh")?.addEventListener("change", (e) => {
-    const val = Number((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(
-      () => ctx.store.patchSettings({ calendar_importance_threshold: val }),
-      "已更新日历重要度阈值并重新分流",
-    );
+  container.querySelector("#sBrkBtn")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openSelectPicker({
+      title: "默认休息时长",
+      value: String(s.default_break_secs),
+      options: BREAK_OPTIONS,
+      onSelect: (val) => {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ default_break_secs: Number(val) }),
+          "已更新默认休息时长",
+        );
+      },
+    });
+  });
+
+  container.querySelector("#sTaskTimerBtn")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openSelectPicker({
+      title: "无结束时间任务默认计时",
+      value: taskTimerVal,
+      options: TASK_TIMER_OPTIONS,
+      onSelect: (val) => {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ default_task_timer: parseTimerSelect(val) }),
+          "已更新任务默认计时",
+        );
+      },
+    });
+  });
+
+  container.querySelector("#sSmallTimerBtn")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openSelectPicker({
+      title: "零碎待办默认计时",
+      value: smallTimerVal,
+      options: SMALL_TIMER_OPTIONS,
+      onSelect: (val) => {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ default_small_tasks_timer: parseTimerSelect(val) }),
+          "已更新零碎待办默认计时",
+        );
+      },
+    });
+  });
+
+  container.querySelector("#sCalThBtn")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openSelectPicker({
+      title: "日历重要度上主页阈值",
+      value: String(s.calendar_importance_threshold),
+      options: CAL_THRESHOLD_OPTIONS,
+      onSelect: (val) => {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ calendar_importance_threshold: Number(val) }),
+          "已更新日历重要度阈值并重新分流",
+        );
+      },
+    });
   });
 
   container.querySelector("#sSync")?.addEventListener("click", async () => {
@@ -464,17 +547,77 @@ export function renderMoreView(
 
   container.querySelector("#sBak")?.addEventListener("click", async () => {
     try {
+      ctx.toast("正在拉取服务端备份...");
       const data = await ctx.store.api.downloadBackup();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `inpace-backup-${snap.logical_date}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      ctx.toast("已导出 JSON 备份");
+      const json = JSON.stringify(data, null, 2);
+      const filename = `inpace-backup-${snap.logical_date}.json`;
+      const sizeKb = (new TextEncoder().encode(json).length / 1024).toFixed(1);
+
+      // On standard desktop browsers, trigger direct file download immediately.
+      if (!isTauri()) {
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        ctx.toast(`已下载 ${filename} (${sizeKb} KB)`);
+        return;
+      }
+
+      // On Android WebView, `<a download="blob:...">` is ignored; present a real export sheet with Share + Copy.
+      const canNativeShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+      ctx.openSheet(
+        "服务端 JSON 备份",
+        `
+          <div class="backup-meta">
+            <div class="backup-stat">
+              <div class="backup-stat-k">文件名</div>
+              <div class="backup-stat-v" style="font-size:12px; word-break:break-all;">${esc(filename)}</div>
+            </div>
+            <div class="backup-stat">
+              <div class="backup-stat-k">备份体积</div>
+              <div class="backup-stat-v">${sizeKb} KB</div>
+            </div>
+          </div>
+          <textarea class="backup-preview" readonly>${esc(json.slice(0, 6000))}${json.length > 6000 ? "\n...（已截断预览，复制或分享包含完整 JSON）" : ""}</textarea>
+          <div style="display:flex; gap:8px;">
+            ${
+              canNativeShare
+                ? `<button class="btn-glass" id="bakShare" type="button" style="flex:1;">${icon("share", 15)}<span>系统分享</span></button>`
+                : ""
+            }
+            <button class="btn-fill" id="bakCopy" type="button" style="flex:1.2;">${icon("copy", 15)}<span>复制完整 JSON</span></button>
+          </div>
+        `,
+        (body) => {
+          body.querySelector("#bakCopy")?.addEventListener("click", async () => {
+            const ok = await copyTextReliable(json);
+            ctx.toast(ok ? `已复制完整备份（${sizeKb} KB）` : "复制失败，请长按预览区手动复制");
+          });
+
+          body.querySelector("#bakShare")?.addEventListener("click", async () => {
+            try {
+              const file = new File([json], filename, { type: "application/json" });
+              if (navigator.canShare?.({ files: [file] })) {
+                await navigator.share({ title: filename, files: [file] });
+                ctx.toast("已调用系统分享导出");
+                return;
+              }
+              await navigator.share({ title: filename, text: json });
+              ctx.toast("已调用系统分享导出");
+            } catch (err) {
+              if (err instanceof Error && err.name === "AbortError") return;
+              ctx.toast("系统分享不可用，请点击「复制完整 JSON」保存");
+            }
+          });
+        },
+      );
     } catch (err) {
-      ctx.toast(`备份导出失败：${err instanceof Error ? err.message : String(err)}`);
+      ctx.toast(`备份拉取失败：${err instanceof Error ? err.message : String(err)}`);
     }
   });
 }

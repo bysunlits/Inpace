@@ -65,8 +65,9 @@ Build the APK/AAB:
 ```bash
 cd apps/client
 npm install
-npm run tauri:android:init   # first time only
-npm run tauri:android:build  # outputs APK/AAB under src-tauri/gen/android/app/build/outputs/
+npm run tauri:android:init       # first time only
+npm run tauri:android:configure  # applies SDK 36, dark theme & safe-area WindowInsets
+npm run tauri:android:build      # outputs APK/AAB under src-tauri/gen/android/app/build/outputs/
 ```
 
 Install the APK on your Android phone, launch **Inpace**, and enter:

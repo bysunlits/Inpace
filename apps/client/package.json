@@ -10,10 +10,13 @@
     "test": "vitest run",
     "tauri": "tauri",
     "tauri:android:init": "tauri android init",
+    "tauri:android:configure": "node scripts/patch-android-project.mjs",
     "tauri:android:dev": "tauri android dev",
     "tauri:android:build": "tauri android build"
   },
   "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-notification": "^2.2.2",
     "@tauri-apps/plugin-opener": "^2.2.6"

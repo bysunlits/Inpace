@@ -3,6 +3,7 @@ import type { InpaceStore } from "../store/inpaceStore";
 import type {
   Goal,
   Note,
+  NoteFolder,
   Repeating,
   Shortcut,
   Task,
@@ -15,11 +16,61 @@ export type TasksSegment = "small" | "all" | "repeat";
 export type RecordsMode = "list" | "calendar" | "today" | "7d" | "30d";
 export type MoreSegment = "tools" | "goals" | "settings";
 
+export interface SheetOptions {
+  /** Stack on top of any currently open sheet instead of replacing it (used by pickers & confirm dialogs). */
+  stack?: boolean;
+}
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  sub?: string;
+}
+
+export interface SelectPickerOptions {
+  title: string;
+  value: string;
+  options: SelectOption[];
+  onSelect: (value: string) => void;
+}
+
+export interface DatePickerOptions {
+  title: string;
+  value: string | null;
+  todayIso: string;
+  allowClear?: boolean;
+  onSelect: (isoDate: string | null) => void;
+}
+
+export interface TimePickerOptions {
+  title: string;
+  value: string;
+  onSelect: (hhmm: string) => void;
+}
+
+export interface ConfirmOptions {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  onConfirm: () => Promise<void> | void;
+}
+
 export interface UiContext {
   store: InpaceStore;
   toast: (msg: string) => void;
-  openSheet: (title: string, html: string, onMount?: (body: HTMLElement) => void) => void;
+  openSheet: (
+    title: string,
+    html: string,
+    onMount?: (body: HTMLElement) => void,
+    opts?: SheetOptions,
+  ) => void;
   closeSheet: () => void;
+  closeAllSheets: () => void;
+  openSelectPicker: (opts: SelectPickerOptions) => void;
+  openDatePicker: (opts: DatePickerOptions) => void;
+  openTimePicker: (opts: TimePickerOptions) => void;
+  openConfirm: (opts: ConfirmOptions) => void;
   canWrite: () => boolean;
   runWrite: <T>(action: () => Promise<T>, successToast?: string) => Promise<T | null>;
   completeTaskWithConflict: (taskId: string, switchToFreeTimeIfActive?: boolean) => Promise<void>;
@@ -35,6 +86,7 @@ export interface UiContext {
   openChecklistDetail: (checklistId: string) => void;
   openRepeatingEditor: (repeating?: Repeating) => void;
   openNoteEditor: (note?: Note) => void;
+  openNoteFolderEditor: (folder?: NoteFolder) => void;
   openShortcutEditor: (shortcut?: Shortcut) => void;
   refreshRecordsView: (opts?: { scrollToDate?: string | false }) => void;
 }
@@ -87,7 +139,7 @@ export function showCalendarConflictSheet(
         <div class="card-list glass" style="margin-bottom:14px;">
           <div class="task-row">
             <div class="task-body" style="cursor:default;">
-              <div class="task-name">${esc(latest.title)}</div>
+              <div class="task-name"><span class="task-name-text">${esc(latest.title)}</span></div>
               <div class="task-sub">
                 ${schedule ? `<span>${esc(schedule)}</span>` : ""}
                 <span class="badge">远端状态：${statusText}</span>

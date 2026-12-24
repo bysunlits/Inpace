@@ -1,6 +1,7 @@
 import type { TaskView } from "../types/inpace";
 import type { TasksSegment, UiContext } from "./context";
 import { esc, fmtRepeatingRule, fmtSecsCompact, fmtTaskSchedule } from "./format";
+import { icon } from "./icons";
 
 export function renderTasksView(
   container: HTMLElement,
@@ -19,8 +20,8 @@ export function renderTasksView(
     const list = snap.small_tasks;
     container.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-        <button class="btn-glass" id="tStartSmall" type="button" data-w="1">开始「零碎待办」计时</button>
-        <button class="btn-fill" id="tAddSmall" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 记一条</button>
+        <button class="btn-glass btn-glass--sm" id="tStartSmall" type="button" data-w="1">开始「零碎待办」计时</button>
+        <button class="btn-fill btn-fill--sm" id="tAddSmall" type="button" data-w="1">${icon("plus", 14)}<span>记一条</span></button>
       </div>
       <div class="card-list glass">
         ${
@@ -33,13 +34,13 @@ export function renderTasksView(
                     <div class="task-row">
                       <button class="chk" data-sc="${esc(t.id)}" type="button" data-w="1" aria-label="完成"></button>
                       <button class="task-body" data-se="${esc(t.id)}" type="button">
-                        <div class="task-name">${esc(t.title)}</div>
+                        <div class="task-name"><span class="task-name-text">${esc(t.title)}</span></div>
                         <div class="task-sub">
                           ${sched ? `<span>${esc(sched)}</span>` : ""}
                           ${t.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
                         </div>
                       </button>
-                      <button class="chip-btn" data-sp="${esc(t.id)}" type="button" data-w="1">置顶</button>
+                      <button class="chip-btn chip-btn--sm" data-sp="${esc(t.id)}" type="button" data-w="1">置顶</button>
                     </div>
                   `;
                 })
@@ -117,9 +118,9 @@ export function renderTasksView(
                     const sched = fmtTaskSchedule(t, tz);
                     return `
                       <div class="task-row">
-                        <button class="chk" data-ac="${esc(t.id)}" type="button" data-w="1"></button>
+                        <button class="chk" data-ac="${esc(t.id)}" type="button" data-w="1" aria-label="完成任务"></button>
                         <button class="task-body" data-ae="${esc(t.id)}" type="button">
-                          <div class="task-name">${esc(t.title)}</div>
+                          <div class="task-name"><span class="task-name-text">${esc(t.title)}</span></div>
                           <div class="task-sub">
                             <span>${t.is_important ? "主页重点" : "零碎待办"}</span>
                             ${sched ? `<span>· ${esc(sched)}</span>` : ""}
@@ -143,7 +144,7 @@ export function renderTasksView(
 
     container.innerHTML = `
       <div style="display:flex; justify-content:flex-end;">
-        <button class="btn-fill" id="addT" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建任务</button>
+        <button class="btn-fill btn-fill--sm" id="addT" type="button" data-w="1">${icon("plus", 14)}<span>新建任务</span></button>
       </div>
       ${renderGroup("今天", todayOpen, true)}
       ${renderGroup("明天", tomorrowOpen, true)}
@@ -160,13 +161,13 @@ export function renderTasksView(
                   return `
                     <div class="task-row">
                       <button class="task-body" data-ae="${esc(t.id)}" type="button">
-                        <div class="task-name is-done">${esc(t.title)}</div>
+                        <div class="task-name is-done"><span class="task-name-text">${esc(t.title)}</span></div>
                         <div class="task-sub">
                           <span>${t.status === "dismissed" ? "已忽略" : "已完成"}</span>
                           ${tv.tracked_secs_total > 0 ? `<span>· 累计 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
                         </div>
                       </button>
-                      <button class="chip-btn" data-re="${esc(t.id)}" type="button" data-w="1">恢复</button>
+                      <button class="chip-btn chip-btn--sm" data-re="${esc(t.id)}" type="button" data-w="1">恢复</button>
                     </div>
                   `;
                 })
@@ -202,7 +203,7 @@ export function renderTasksView(
   // Segment: repeat
   container.innerHTML = `
     <div style="display:flex; justify-content:flex-end;">
-      <button class="btn-fill" id="addRep" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建重复任务</button>
+      <button class="btn-fill btn-fill--sm" id="addRep" type="button" data-w="1">${icon("plus", 14)}<span>新建重复任务</span></button>
     </div>
     <div class="card-list glass">
       ${
@@ -215,7 +216,7 @@ export function renderTasksView(
                 <div style="font-size:14px; font-weight:500;">${esc(r.title)}</div>
                 <div class="sec-sub">${esc(fmtRepeatingRule(r.rule))} · ${r.is_important ? "上主页" : "进零碎待办"}</div>
               </button>
-              <button class="sw ${r.enabled ? "is-on" : ""}" data-rp="${esc(r.id)}" type="button" data-w="1" aria-label="开关"></button>
+              <button class="sw ${r.enabled ? "is-on" : ""}" data-rp="${esc(r.id)}" type="button" data-w="1" aria-label="启停重复规则"></button>
             </div>
           `,
               )
