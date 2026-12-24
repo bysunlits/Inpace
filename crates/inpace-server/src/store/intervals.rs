@@ -69,6 +69,12 @@ pub fn list_all(conn: &Connection) -> Result<Vec<Interval>> {
     Ok(out)
 }
 
+pub fn earliest_time_ms(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT MIN(time_ms) FROM intervals")?
+        .query_row([], |row| row.get::<_, Option<i64>>(0))?)
+}
+
 /// Fetches all cutpoints needed to slice `[from_ms, to_ms)`:
 /// the latest cutpoint strictly before `from_ms` (if any) plus all cutpoints in `[from_ms, to_ms)`.
 pub fn list_for_range(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<Vec<Interval>> {

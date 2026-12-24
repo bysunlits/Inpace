@@ -291,8 +291,62 @@ export function renderMoreView(
       ? "stopwatch"
       : `fixed:${s.default_small_tasks_timer.seconds}`;
 
-  const offsetOptions = [0, 7200, 10800, 14400, 18000, 21600];
-  const breakOptions = [180, 300, 600, 900];
+  const offsetOptions = [0, 7200, 10800, 14400, 18000, 21600].map((sec) => {
+    const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+    return { value: String(sec), label: `${h}:00` };
+  });
+  const baseTzs = [
+    "Asia/Shanghai",
+    "Asia/Tokyo",
+    "UTC",
+    "America/Los_Angeles",
+    "America/New_York",
+    "Europe/London",
+  ];
+  const tzOptions = (baseTzs.includes(s.timezone) ? baseTzs : [...baseTzs, s.timezone]).map((tz) => ({
+    value: tz,
+    label: tz,
+  }));
+  const breakOptions = [180, 300, 600, 900].map((sec) => ({
+    value: String(sec),
+    label: `${Math.round(sec / 60)} 分钟`,
+  }));
+  const taskTimerOptions = [
+    { value: "stopwatch", label: "正计时" },
+    { value: "fixed:1500", label: "倒计时 25 分钟" },
+    { value: "fixed:2700", label: "倒计时 45 分钟" },
+  ];
+  const smallTimerOptions = [
+    { value: "stopwatch", label: "正计时" },
+    { value: "fixed:900", label: "倒计时 15 分钟" },
+    { value: "fixed:1500", label: "倒计时 25 分钟" },
+  ];
+  const calThOptions = [
+    { value: "3", label: "仅高优先 (Priority ≥ 3)" },
+    { value: "2", label: "普通及以上 (≥ 2)" },
+    { value: "1", label: "低及以上 (≥ 1)" },
+  ];
+
+  const findLabel = (opts: { value: string; label: string }[], value: string, fallback: string) =>
+    opts.find((o) => o.value === value)?.label ?? fallback;
+
+  const offLabel = findLabel(
+    offsetOptions,
+    String(s.day_start_offset_seconds),
+    `${String(Math.floor(s.day_start_offset_seconds / 3600)).padStart(2, "0")}:00`,
+  );
+  const brkLabel = findLabel(
+    breakOptions,
+    String(s.default_break_secs),
+    `${Math.round(s.default_break_secs / 60)} 分钟`,
+  );
+  const taskTimerLabel = findLabel(taskTimerOptions, taskTimerVal, "正计时");
+  const smallTimerLabel = findLabel(smallTimerOptions, smallTimerVal, "正计时");
+  const calThLabel = findLabel(
+    calThOptions,
+    String(s.calendar_importance_threshold),
+    `Priority ≥ ${s.calendar_importance_threshold}`,
+  );
 
   container.innerHTML = `
     <div class="sec-title"><span>服务器连接</span></div>
@@ -300,7 +354,7 @@ export function renderMoreView(
       <div class="set-row">
         <div style="min-width:0;">
           <div style="font-size:13px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ctx.store.api.getBaseUrl())}</div>
-          <div class="sec-sub">SSE：${esc(st.streamState)} · 时钟校准 ${st.clockOffsetMs >= 0 ? "+" : ""}${Math.round(st.clockOffsetMs)}ms</div>
+          <div class="sec-sub">SSE：${esc(st.streamState)} · 自动重连已启用 · 校准 ${st.clockOffsetMs >= 0 ? "+" : ""}${Math.round(st.clockOffsetMs)}ms</div>
         </div>
         <button class="chip-btn is-on" id="mConnEdit" type="button">配置</button>
       </div>
@@ -310,74 +364,50 @@ export function renderMoreView(
     <div class="card-list glass">
       <div class="set-row">
         <span>每日换日时间</span>
-        <select class="sel" id="sOff" data-w="1">
-          ${offsetOptions
-            .map((sec) => {
-              const h = String(Math.floor(sec / 3600)).padStart(2, "0");
-              return `<option value="${sec}" ${s.day_start_offset_seconds === sec ? "selected" : ""}>${h}:00</option>`;
-            })
-            .join("")}
-        </select>
+        <button class="picker-btn" id="sOff" type="button" data-w="1">
+          <span class="picker-val">${esc(offLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="set-row">
         <span>服务端时区</span>
-        <select class="sel" id="sTz" data-w="1">
-          ${["Asia/Shanghai", "Asia/Tokyo", "UTC", "America/Los_Angeles", "America/New_York", "Europe/London"]
-            .concat(
-              [
-                "Asia/Shanghai",
-                "Asia/Tokyo",
-                "UTC",
-                "America/Los_Angeles",
-                "America/New_York",
-                "Europe/London",
-              ].includes(s.timezone)
-                ? []
-                : [s.timezone],
-            )
-            .map((tz) => `<option value="${esc(tz)}" ${s.timezone === tz ? "selected" : ""}>${esc(tz)}</option>`)
-            .join("")}
-        </select>
+        <button class="picker-btn" id="sTz" type="button" data-w="1">
+          <span class="picker-val">${esc(s.timezone)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="set-row">
         <span>默认休息时长</span>
-        <select class="sel" id="sBrk" data-w="1">
-          ${breakOptions
-            .map(
-              (sec) =>
-                `<option value="${sec}" ${s.default_break_secs === sec ? "selected" : ""}>${Math.round(sec / 60)} 分钟</option>`,
-            )
-            .join("")}
-        </select>
+        <button class="picker-btn" id="sBrk" type="button" data-w="1">
+          <span class="picker-val">${esc(brkLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="set-row">
         <span>无结束时间任务默认计时</span>
-        <select class="sel" id="sTaskTimer" data-w="1">
-          <option value="stopwatch" ${taskTimerVal === "stopwatch" ? "selected" : ""}>正计时</option>
-          <option value="fixed:1500" ${taskTimerVal === "fixed:1500" ? "selected" : ""}>倒计时 25 分钟</option>
-          <option value="fixed:2700" ${taskTimerVal === "fixed:2700" ? "selected" : ""}>倒计时 45 分钟</option>
-        </select>
+        <button class="picker-btn" id="sTaskTimer" type="button" data-w="1">
+          <span class="picker-val">${esc(taskTimerLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="set-row">
         <span>零碎待办默认计时</span>
-        <select class="sel" id="sSmallTimer" data-w="1">
-          <option value="stopwatch" ${smallTimerVal === "stopwatch" ? "selected" : ""}>正计时</option>
-          <option value="fixed:900" ${smallTimerVal === "fixed:900" ? "selected" : ""}>倒计时 15 分钟</option>
-          <option value="fixed:1500" ${smallTimerVal === "fixed:1500" ? "selected" : ""}>倒计时 25 分钟</option>
-        </select>
+        <button class="picker-btn" id="sSmallTimer" type="button" data-w="1">
+          <span class="picker-val">${esc(smallTimerLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="set-row">
         <span>日历重要度上主页阈值</span>
-        <select class="sel" id="sCalTh" data-w="1">
-          <option value="3" ${s.calendar_importance_threshold === 3 ? "selected" : ""}>仅高优先 (Priority ≥ 3)</option>
-          <option value="2" ${s.calendar_importance_threshold === 2 ? "selected" : ""}>普通及以上 (≥ 2)</option>
-          <option value="1" ${s.calendar_importance_threshold === 1 ? "selected" : ""}>低及以上 (≥ 1)</option>
-        </select>
+        <button class="picker-btn" id="sCalTh" type="button" data-w="1">
+          <span class="picker-val">${esc(calThLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
     </div>
 
@@ -401,19 +431,33 @@ export function renderMoreView(
     ctx.openConnectionSetup();
   });
 
-  container.querySelector("#sOff")?.addEventListener("change", (e) => {
-    const val = Number((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(() => ctx.store.patchSettings({ day_start_offset_seconds: val }), "已更新每日换日时间");
+  container.querySelector("#sOff")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("每日换日时间", offsetOptions, String(s.day_start_offset_seconds), (val) => {
+      const n = Number(val);
+      if (n !== s.day_start_offset_seconds) {
+        void ctx.runWrite(() => ctx.store.patchSettings({ day_start_offset_seconds: n }), "已更新每日换日时间");
+      }
+    });
   });
 
-  container.querySelector("#sTz")?.addEventListener("change", (e) => {
-    const val = (e.target as HTMLSelectElement).value;
-    void ctx.runWrite(() => ctx.store.patchSettings({ timezone: val }), "已更新时区");
+  container.querySelector("#sTz")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("服务端时区", tzOptions, s.timezone, (val) => {
+      if (val !== s.timezone) {
+        void ctx.runWrite(() => ctx.store.patchSettings({ timezone: val }), "已更新时区");
+      }
+    });
   });
 
-  container.querySelector("#sBrk")?.addEventListener("change", (e) => {
-    const val = Number((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(() => ctx.store.patchSettings({ default_break_secs: val }), "已更新默认休息时长");
+  container.querySelector("#sBrk")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("默认休息时长", breakOptions, String(s.default_break_secs), (val) => {
+      const n = Number(val);
+      if (n !== s.default_break_secs) {
+        void ctx.runWrite(() => ctx.store.patchSettings({ default_break_secs: n }), "已更新默认休息时长");
+      }
+    });
   });
 
   const parseTimerSelect = (v: string): DefaultTaskTimer => {
@@ -423,24 +467,45 @@ export function renderMoreView(
     return { kind: "stopwatch" };
   };
 
-  container.querySelector("#sTaskTimer")?.addEventListener("change", (e) => {
-    const val = parseTimerSelect((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(() => ctx.store.patchSettings({ default_task_timer: val }), "已更新任务默认计时");
+  container.querySelector("#sTaskTimer")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("无结束时间任务默认计时", taskTimerOptions, taskTimerVal, (val) => {
+      if (val !== taskTimerVal) {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ default_task_timer: parseTimerSelect(val) }),
+          "已更新任务默认计时",
+        );
+      }
+    });
   });
 
-  container.querySelector("#sSmallTimer")?.addEventListener("change", (e) => {
-    const val = parseTimerSelect((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(
-      () => ctx.store.patchSettings({ default_small_tasks_timer: val }),
-      "已更新零碎待办默认计时",
-    );
+  container.querySelector("#sSmallTimer")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("零碎待办默认计时", smallTimerOptions, smallTimerVal, (val) => {
+      if (val !== smallTimerVal) {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ default_small_tasks_timer: parseTimerSelect(val) }),
+          "已更新零碎待办默认计时",
+        );
+      }
+    });
   });
 
-  container.querySelector("#sCalTh")?.addEventListener("change", (e) => {
-    const val = Number((e.target as HTMLSelectElement).value);
-    void ctx.runWrite(
-      () => ctx.store.patchSettings({ calendar_importance_threshold: val }),
-      "已更新日历重要度阈值并重新分流",
+  container.querySelector("#sCalTh")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker(
+      "日历重要度上主页阈值",
+      calThOptions,
+      String(s.calendar_importance_threshold),
+      (val) => {
+        const n = Number(val);
+        if (n !== s.calendar_importance_threshold) {
+          void ctx.runWrite(
+            () => ctx.store.patchSettings({ calendar_importance_threshold: n }),
+            "已更新日历重要度阈值并重新分流",
+          );
+        }
+      },
     );
   });
 

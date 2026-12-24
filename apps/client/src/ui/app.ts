@@ -10,6 +10,7 @@ import { InpaceStore, type InpaceStoreState } from "../store/inpaceStore";
 import type {
   MainTab,
   MoreSegment,
+  PickerOption,
   RecordsMode,
   TasksSegment,
   UiContext,
@@ -27,7 +28,7 @@ import {
   openShortcutEditorSheet,
   openTaskEditorSheet,
 } from "./sheets";
-import { renderTasksView } from "./tasksView";
+import { TasksController } from "./tasksView";
 
 export class InpaceApp {
   readonly store: InpaceStore;
@@ -37,6 +38,7 @@ export class InpaceApp {
   private tab: MainTab = "home";
   private tasksSeg: TasksSegment = "small";
   private moreSeg: MoreSegment = "tools";
+  private tasks = new TasksController();
   private records = new RecordsController();
 
   private toastTimer: number | null = null;
@@ -45,6 +47,7 @@ export class InpaceApp {
   private overdueAnnouncedIntervalId: string | null = null;
   private lastRenderedVersion = -1;
   private sheetOpen = false;
+  private pickerOpen = false;
   private setupOpen = false;
 
   private shellEl!: HTMLElement;
@@ -64,6 +67,9 @@ export class InpaceApp {
   private sheetMaskEl!: HTMLElement;
   private sheetTitleEl!: HTMLElement;
   private sheetBodyEl!: HTMLElement;
+  private pickerMaskEl!: HTMLElement;
+  private pickerTitleEl!: HTMLElement;
+  private pickerBodyEl!: HTMLElement;
   private setupOverlayEl!: HTMLElement;
 
   constructor(root: HTMLElement) {
@@ -89,7 +95,7 @@ export class InpaceApp {
 
         <div class="conn-bar" id="connBar" role="alert">
           <span id="connText"></span>
-          <button class="chip-btn" id="connAction" type="button" style="height:24px;">重连</button>
+          <button class="chip-btn" id="connAction" type="button" style="height:24px;">立即重连</button>
         </div>
 
         <div class="toast" id="toast" role="status"></div>
@@ -100,6 +106,7 @@ export class InpaceApp {
           <section class="view" id="view-tasks">
             <div class="seg" id="tSeg">
               <button class="is-active" data-s="small" type="button">零碎待办</button>
+              <button data-s="calendar" type="button">日历</button>
               <button data-s="all" type="button">全部任务</button>
               <button data-s="repeat" type="button">重复任务</button>
             </div>
@@ -127,11 +134,10 @@ export class InpaceApp {
         <div class="range-bar" id="rangeBar">
           <button class="r-tab is-active" data-m="list" type="button">时间轴</button>
           <span class="r-sep"></span>
-          <button class="r-tab" data-m="calendar" type="button">日历</button>
-          <span class="r-sep"></span>
           <button class="r-tab" data-m="today" type="button">今天</button>
           <button class="r-tab" data-m="7d" type="button">7天</button>
           <button class="r-tab" data-m="30d" type="button">30天</button>
+          <button class="r-tab" data-m="custom" type="button">自定义</button>
         </div>
 
         <nav class="bottom-nav" id="bNav" aria-label="主导航">
@@ -164,6 +170,17 @@ export class InpaceApp {
           </div>
         </div>
 
+        <div class="sheet-mask picker-mask" id="pickerMask" role="dialog" aria-modal="true">
+          <div class="sheet">
+            <div class="sheet-bar"></div>
+            <div class="sheet-head">
+              <span id="pickerTitle"></span>
+              <button class="chip-btn" id="pickerClose" type="button">取消</button>
+            </div>
+            <div id="pickerBody"></div>
+          </div>
+        </div>
+
         <div class="setup-overlay" id="setupOverlay" style="display:none;"></div>
       </div>
     `;
@@ -185,6 +202,9 @@ export class InpaceApp {
     this.sheetMaskEl = this.q("#sheetMask");
     this.sheetTitleEl = this.q("#sheetTitle");
     this.sheetBodyEl = this.q("#sheetBody");
+    this.pickerMaskEl = this.q("#pickerMask");
+    this.pickerTitleEl = this.q("#pickerTitle");
+    this.pickerBodyEl = this.q("#pickerBody");
     this.setupOverlayEl = this.q("#setupOverlay");
 
     this.bindChromeEvents();
@@ -227,11 +247,14 @@ export class InpaceApp {
       toast: (msg) => this.toast(msg),
       openSheet: (title, html, onMount) => this.openSheet(title, html, onMount),
       closeSheet: () => this.closeSheet(),
+      openPicker: (title, options, selectedValue, onSelect) =>
+        this.openPicker(title, options, selectedValue, onSelect),
       canWrite: () => this.canWrite(),
       runWrite: (action, successToast) => this.runWrite(action, successToast),
       completeTaskWithConflict: (id, backFree) => this.completeTaskWithConflict(id, backFree),
       reopenTaskWithConflict: (id) => this.reopenTaskWithConflict(id),
       switchTab: (tab) => this.switchTab(tab),
+      switchTasksSegment: (segment) => this.switchTasksSegment(segment),
       openConnectionSetup: (reason) => this.openConnectionSetup(reason),
       openGoalEditor: (goal) => openGoalEditorSheet(this.ctx(), goal),
       openTaskEditor: (opts) => openTaskEditorSheet(this.ctx(), opts),
@@ -252,6 +275,15 @@ export class InpaceApp {
     };
   }
 
+  private switchTasksSegment(segment: TasksSegment): void {
+    this.tasksSeg = segment;
+    this.q("#tSeg")
+      .querySelectorAll<HTMLButtonElement>("button")
+      .forEach((b) => b.classList.toggle("is-active", b.dataset.s === segment));
+    this.scrollEl.scrollTop = 0;
+    this.tasks.render(this.tasksBodyEl, this.tasksSeg, this.ctx());
+  }
+
   private bindChromeEvents(): void {
     this.bottomNavEl.querySelectorAll<HTMLButtonElement>(".nav-btn").forEach((btn) => {
       btn.addEventListener("click", () => this.switchTab(btn.dataset.t as MainTab));
@@ -261,11 +293,7 @@ export class InpaceApp {
       .querySelectorAll<HTMLButtonElement>("button")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
-          this.tasksSeg = btn.dataset.s as TasksSegment;
-          this.q("#tSeg")
-            .querySelectorAll("button")
-            .forEach((b) => b.classList.toggle("is-active", b === btn));
-          renderTasksView(this.tasksBodyEl, this.tasksSeg, this.ctx());
+          this.switchTasksSegment(btn.dataset.s as TasksSegment);
         });
       });
 
@@ -277,6 +305,7 @@ export class InpaceApp {
           this.q("#mSeg")
             .querySelectorAll("button")
             .forEach((b) => b.classList.toggle("is-active", b === btn));
+          this.scrollEl.scrollTop = 0;
           if (this.moreSeg === "settings") {
             void this.store.refreshCalendarStatus().catch(() => {});
           }
@@ -286,8 +315,14 @@ export class InpaceApp {
 
     this.rangeBarEl.querySelectorAll<HTMLButtonElement>(".r-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
-        this.records.mode = btn.dataset.m as RecordsMode;
+        const mode = btn.dataset.m as RecordsMode;
+        if (mode === "custom") {
+          this.records.openCustomRangeSheet(this.ctx());
+          return;
+        }
+        this.records.mode = mode;
         this.syncRangeBar();
+        this.scrollEl.scrollTop = 0;
         void this.records.render(this.recTitleEl, this.recOffsetEl, this.recMainEl, this.ctx());
       });
     });
@@ -298,7 +333,11 @@ export class InpaceApp {
         this.openConnectionSetup("鉴权已失效，请检查访问令牌。");
       } else {
         this.toast("正在重连并同步时钟...");
-        void this.store.connect().catch((err) => this.toast(formatErrorToast(err)));
+        if (st.status === "idle") {
+          void this.store.connect().catch((err) => this.toast(formatErrorToast(err)));
+        } else {
+          this.store.handleResume(true);
+        }
       }
     });
 
@@ -307,22 +346,40 @@ export class InpaceApp {
       if (e.target === this.sheetMaskEl) this.closeSheet();
     });
 
-    // Android hardware back / browser back dismisses open bottom sheet cleanly.
+    this.q("#pickerClose").addEventListener("click", () => this.closePicker());
+    this.pickerMaskEl.addEventListener("click", (e) => {
+      if (e.target === this.pickerMaskEl) this.closePicker();
+    });
+
+    // Android hardware back dismisses stacked picker first, then outer bottom sheet.
     window.addEventListener("popstate", () => {
-      if (this.sheetOpen) {
+      if (this.pickerOpen) {
+        this.pickerOpen = false;
+        this.pickerMaskEl.classList.remove("is-open");
+      } else if (this.sheetOpen) {
         this.sheetOpen = false;
         this.sheetMaskEl.classList.remove("is-open");
       }
     });
 
-    // Browser online/offline instant feedback.
+    // Network & Android foreground lifecycle hooks for automatic reconnect.
     window.addEventListener("online", () => {
-      if (hasSavedConnectionConfig()) {
-        void this.store.connect().catch(() => {});
-      }
+      this.renderBanner(this.store.getState());
+      this.store.handleResume(true);
     });
     window.addEventListener("offline", () => {
       this.renderBanner(this.store.getState());
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        this.store.handleResume(false);
+      }
+    });
+    window.addEventListener("focus", () => {
+      this.store.handleResume(false);
+    });
+    window.addEventListener("pageshow", () => {
+      this.store.handleResume(false);
     });
   }
 
@@ -349,10 +406,16 @@ export class InpaceApp {
       this.connBarEl.className = "conn-bar is-show conn-bar--err";
       this.connTextEl.textContent = "鉴权失效 (401) · 无法同步";
       this.connActionEl.textContent = "去配置";
-    } else if (isOffline) {
+    } else if (navigatorOffline) {
       this.connBarEl.className = "conn-bar is-show conn-bar--err";
-      this.connTextEl.textContent = "已离线 · 暂时无法写入";
+      this.connTextEl.textContent = "网络已离线 · 恢复后自动重连";
       this.connActionEl.textContent = "重连";
+    } else if (state.status === "offline") {
+      this.connBarEl.className = "conn-bar is-show conn-bar--err";
+      this.connTextEl.textContent = state.autoReconnecting
+        ? "连接断开 · 正在自动重连..."
+        : "已离线 · 暂时无法写入";
+      this.connActionEl.textContent = "立即重连";
     } else if (state.status === "connecting") {
       this.connBarEl.className = "conn-bar is-show conn-bar--warn";
       this.connTextEl.textContent = "正在重连并同步...";
@@ -383,16 +446,20 @@ export class InpaceApp {
   }
 
   private renderCurrentTab(): void {
+    const prevScroll = this.scrollEl.scrollTop;
     const ctx = this.ctx();
     if (this.tab === "home") {
       renderHomeView(this.homeEl, ctx);
     } else if (this.tab === "tasks") {
-      renderTasksView(this.tasksBodyEl, this.tasksSeg, ctx);
+      this.tasks.render(this.tasksBodyEl, this.tasksSeg, ctx);
     } else if (this.tab === "records") {
       this.syncRangeBar();
       void this.records.render(this.recTitleEl, this.recOffsetEl, this.recMainEl, ctx);
     } else {
       renderMoreView(this.moreBodyEl, this.moreSeg, ctx);
+    }
+    if (this.tab !== "records") {
+      this.scrollEl.scrollTop = prevScroll;
     }
   }
 
@@ -400,7 +467,7 @@ export class InpaceApp {
     const st = this.store.getState();
     const navOffline = typeof navigator !== "undefined" && navigator.onLine === false;
     if (navOffline || st.status === "offline") {
-      this.toast("当前离线，无法保存更改");
+      this.toast("当前离线，正在自动重连");
       return false;
     }
     if (st.status === "unauthorized") {
@@ -479,9 +546,55 @@ export class InpaceApp {
   }
 
   private closeSheet(): void {
+    this.closePicker();
     if (!this.sheetOpen) return;
     this.sheetOpen = false;
     this.sheetMaskEl.classList.remove("is-open");
+  }
+
+  private openPicker(
+    title: string,
+    options: PickerOption[],
+    selectedValue: string,
+    onSelect: (value: string) => void,
+  ): void {
+    this.pickerTitleEl.textContent = title;
+    this.pickerBodyEl.innerHTML = options
+      .map((opt) => {
+        const sel = opt.value === selectedValue;
+        return `
+          <button class="sheet-opt ${sel ? "is-sel" : ""}" data-pk="${esc(opt.value)}" type="button">
+            <div style="min-width:0;">
+              <div style="font-weight:${sel ? "600" : "400"};">${esc(opt.label)}</div>
+              ${opt.sub ? `<div class="sec-sub">${esc(opt.sub)}</div>` : ""}
+            </div>
+            <span>${sel ? "✓" : ""}</span>
+          </button>
+        `;
+      })
+      .join("");
+    this.pickerMaskEl.classList.add("is-open");
+    if (!this.pickerOpen) {
+      this.pickerOpen = true;
+      try {
+        history.pushState({ inpacePicker: true }, "");
+      } catch {
+        // Ignore history pushState limitations in restricted WebViews.
+      }
+    }
+    this.pickerBodyEl.querySelectorAll<HTMLButtonElement>("[data-pk]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.dataset.pk ?? "";
+        this.closePicker();
+        onSelect(val);
+      });
+    });
+  }
+
+  private closePicker(): void {
+    if (!this.pickerOpen) return;
+    this.pickerOpen = false;
+    this.pickerMaskEl.classList.remove("is-open");
   }
 
   private toast(msg: string): void {

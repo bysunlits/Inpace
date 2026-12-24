@@ -12,7 +12,7 @@ import type {
   TimerType,
   Weekday,
 } from "../types/inpace";
-import type { UiContext } from "./context";
+import type { PickerOption, UiContext } from "./context";
 import { ALL_WEEKDAYS, PALETTE, WEEKDAY_LABELS, esc, resolveGoalColor } from "./format";
 
 export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
@@ -22,12 +22,12 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
   const checklists = snap?.checklists ?? [];
 
   let selectedColor = resolveGoalColor(existing?.color, goals.length);
-  const goalTypeKind = existing?.goal_type?.kind ?? "none";
+  let goalTypeKind = existing?.goal_type?.kind ?? "none";
   const goalTimerMins =
     existing?.goal_type?.kind === "timer" ? Math.round(existing.goal_type.seconds / 60) : 60;
   const goalCount = existing?.goal_type?.kind === "counter" ? existing.goal_type.count : 1;
 
-  const timerKind = existing?.timer_type.kind ?? "fixed_timer";
+  let timerKind = existing?.timer_type.kind ?? "fixed_timer";
   const fixedMins =
     existing?.timer_type.kind === "fixed_timer"
       ? Math.round(existing.timer_type.seconds / 60)
@@ -39,7 +39,7 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
         ).padStart(2, "0")}`
       : "22:00";
 
-  const periodKind = existing?.period.kind ?? "days_of_week";
+  let periodKind = existing?.period.kind ?? "days_of_week";
   const selectedDays = new Set<Weekday>(
     existing?.period.kind === "days_of_week" ? existing.period.days : ALL_WEEKDAYS,
   );
@@ -48,22 +48,32 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
     : "15, 25, 45, 60";
   const pomodoroMins = existing?.pomodoro_secs ? Math.round(existing.pomodoro_secs / 60) : "";
 
-  const parentOptions = goals
-    .filter((g) => g.id !== existing?.id)
-    .map(
-      (g) =>
-        `<option value="${esc(g.id)}" ${existing?.parent_id === g.id ? "selected" : ""}>${esc(g.name)}</option>`,
-    )
-    .join("");
+  let selectedChecklistId = existing?.checklist_id ?? "";
+  let selectedParentId = existing?.parent_id ?? "";
 
-  const checklistOptions = checklists
-    .map(
-      (c) =>
-        `<option value="${esc(c.checklist.id)}" ${
-          existing?.checklist_id === c.checklist.id ? "selected" : ""
-        }>${esc(c.checklist.name)}</option>`,
-    )
-    .join("");
+  const timerTypeOptions: PickerOption[] = [
+    { value: "fixed_timer", label: "固定倒计时 (FixedTimer)" },
+    { value: "rest_of_goal", label: "剩余目标倒计时 (RestOfGoal)" },
+    { value: "timer_picker", label: "每次选择时长 (TimerPicker)" },
+    { value: "stopwatch_zero", label: "从零正计时 (StopwatchZero)" },
+    { value: "stopwatch_daily", label: "当日累计正计时 (StopwatchDaily)" },
+    { value: "daytime", label: "倒计时到指定时刻 (Daytime)" },
+  ];
+
+  const checklistOptions: PickerOption[] = [
+    { value: "", label: "不关联" },
+    ...checklists.map((c) => ({ value: c.checklist.id, label: c.checklist.name })),
+  ];
+
+  const parentOptions: PickerOption[] = [
+    { value: "", label: "无父级" },
+    ...goals
+      .filter((g) => g.id !== existing?.id)
+      .map((g) => ({ value: g.id, label: g.name })),
+  ];
+
+  const labelOf = (opts: PickerOption[], v: string, fallback: string) =>
+    opts.find((o) => o.value === v)?.label ?? fallback;
 
   ctx.openSheet(
     existing ? `编辑目标 · ${existing.name}` : "新建周期目标",
@@ -84,13 +94,13 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
       </div>
 
       <div class="field">
-        <label class="field-label" for="gType">目标判定方式</label>
-        <select class="sel" id="gType">
-          <option value="none" ${goalTypeKind === "none" ? "selected" : ""}>无目标（常显已完成）</option>
-          <option value="timer" ${goalTypeKind === "timer" ? "selected" : ""}>累计时长达标</option>
-          <option value="counter" ${goalTypeKind === "counter" ? "selected" : ""}>当日启动次数达标</option>
-          <option value="checklist" ${goalTypeKind === "checklist" ? "selected" : ""}>关联清单全部勾选</option>
-        </select>
+        <span class="field-label">目标判定方式</span>
+        <div class="pill-pick" id="gTypePills">
+          <button type="button" class="chip-btn ${goalTypeKind === "none" ? "is-on" : ""}" data-gt="none">无目标</button>
+          <button type="button" class="chip-btn ${goalTypeKind === "timer" ? "is-on" : ""}" data-gt="timer">累计时长</button>
+          <button type="button" class="chip-btn ${goalTypeKind === "counter" ? "is-on" : ""}" data-gt="counter">启动次数</button>
+          <button type="button" class="chip-btn ${goalTypeKind === "checklist" ? "is-on" : ""}" data-gt="checklist">关联清单</button>
+        </div>
       </div>
 
       <div class="field" id="gTypeTimerBox" style="display:${goalTypeKind === "timer" ? "flex" : "none"};">
@@ -104,15 +114,11 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
       </div>
 
       <div class="field">
-        <label class="field-label" for="gTimerType">默认计时策略</label>
-        <select class="sel" id="gTimerType">
-          <option value="fixed_timer" ${timerKind === "fixed_timer" ? "selected" : ""}>固定倒计时 (FixedTimer)</option>
-          <option value="rest_of_goal" ${timerKind === "rest_of_goal" ? "selected" : ""}>剩余目标倒计时 (RestOfGoal)</option>
-          <option value="timer_picker" ${timerKind === "timer_picker" ? "selected" : ""}>每次选择时长 (TimerPicker)</option>
-          <option value="stopwatch_zero" ${timerKind === "stopwatch_zero" ? "selected" : ""}>从零正计时 (StopwatchZero)</option>
-          <option value="stopwatch_daily" ${timerKind === "stopwatch_daily" ? "selected" : ""}>当日累计正计时 (StopwatchDaily)</option>
-          <option value="daytime" ${timerKind === "daytime" ? "selected" : ""}>倒计时到指定时刻 (Daytime)</option>
-        </select>
+        <span class="field-label">默认计时策略</span>
+        <button class="picker-btn picker-btn--full" id="gTimerTypeBtn" type="button">
+          <span class="picker-val" id="gTimerTypeVal">${esc(labelOf(timerTypeOptions, timerKind, "固定倒计时"))}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="field" id="gFixedBox" style="display:${timerKind === "fixed_timer" ? "flex" : "none"};">
@@ -131,11 +137,11 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
       </div>
 
       <div class="field">
-        <label class="field-label" for="gPeriod">目标周期</label>
-        <select class="sel" id="gPeriod">
-          <option value="days_of_week" ${periodKind === "days_of_week" ? "selected" : ""}>按星期重复</option>
-          <option value="weekly" ${periodKind === "weekly" ? "selected" : ""}>按周累计 (Weekly)</option>
-        </select>
+        <span class="field-label">目标周期</span>
+        <div class="pill-pick" id="gPeriodPills">
+          <button type="button" class="chip-btn ${periodKind === "days_of_week" ? "is-on" : ""}" data-gp="days_of_week">按星期重复</button>
+          <button type="button" class="chip-btn ${periodKind === "weekly" ? "is-on" : ""}" data-gp="weekly">按周累计 (Weekly)</button>
+        </div>
       </div>
 
       <div class="field" id="gDaysBox" style="display:${periodKind === "days_of_week" ? "flex" : "none"};">
@@ -154,19 +160,19 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
       </div>
 
       <div class="field">
-        <label class="field-label" for="gChecklist">关联清单（可选）</label>
-        <select class="sel" id="gChecklist">
-          <option value="">不关联</option>
-          ${checklistOptions}
-        </select>
+        <span class="field-label">关联清单（可选）</span>
+        <button class="picker-btn picker-btn--full" id="gChecklistBtn" type="button">
+          <span class="picker-val" id="gChecklistVal">${esc(labelOf(checklistOptions, selectedChecklistId, "不关联"))}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="field">
-        <label class="field-label" for="gParent">父级目标（可选，支持子目标汇总）</label>
-        <select class="sel" id="gParent">
-          <option value="">无父级</option>
-          ${parentOptions}
-        </select>
+        <span class="field-label">父级目标（可选，支持子目标汇总）</span>
+        <button class="picker-btn picker-btn--full" id="gParentBtn" type="button">
+          <span class="picker-val" id="gParentVal">${esc(labelOf(parentOptions, selectedParentId, "无父级"))}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       <div class="set-row" style="padding:10px 2px; border:none;">
@@ -201,28 +207,41 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
         });
       });
 
-      const gType = body.querySelector<HTMLSelectElement>("#gType")!;
-      gType.addEventListener("change", () => {
-        (body.querySelector("#gTypeTimerBox") as HTMLElement).style.display =
-          gType.value === "timer" ? "flex" : "none";
-        (body.querySelector("#gTypeCountBox") as HTMLElement).style.display =
-          gType.value === "counter" ? "flex" : "none";
+      body.querySelectorAll<HTMLButtonElement>("[data-gt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          goalTypeKind = btn.dataset.gt as typeof goalTypeKind;
+          body.querySelectorAll("[data-gt]").forEach((b) => b.classList.toggle("is-on", b === btn));
+          (body.querySelector("#gTypeTimerBox") as HTMLElement).style.display =
+            goalTypeKind === "timer" ? "flex" : "none";
+          (body.querySelector("#gTypeCountBox") as HTMLElement).style.display =
+            goalTypeKind === "counter" ? "flex" : "none";
+        });
       });
 
-      const gTimerType = body.querySelector<HTMLSelectElement>("#gTimerType")!;
-      gTimerType.addEventListener("change", () => {
-        (body.querySelector("#gFixedBox") as HTMLElement).style.display =
-          gTimerType.value === "fixed_timer" ? "flex" : "none";
-        (body.querySelector("#gHintsBox") as HTMLElement).style.display =
-          gTimerType.value === "timer_picker" ? "flex" : "none";
-        (body.querySelector("#gDaytimeBox") as HTMLElement).style.display =
-          gTimerType.value === "daytime" ? "flex" : "none";
+      body.querySelector("#gTimerTypeBtn")?.addEventListener("click", () => {
+        ctx.openPicker("默认计时策略", timerTypeOptions, timerKind, (val) => {
+          timerKind = val as typeof timerKind;
+          body.querySelector("#gTimerTypeVal")!.textContent = labelOf(
+            timerTypeOptions,
+            timerKind,
+            timerKind,
+          );
+          (body.querySelector("#gFixedBox") as HTMLElement).style.display =
+            timerKind === "fixed_timer" ? "flex" : "none";
+          (body.querySelector("#gHintsBox") as HTMLElement).style.display =
+            timerKind === "timer_picker" ? "flex" : "none";
+          (body.querySelector("#gDaytimeBox") as HTMLElement).style.display =
+            timerKind === "daytime" ? "flex" : "none";
+        });
       });
 
-      const gPeriod = body.querySelector<HTMLSelectElement>("#gPeriod")!;
-      gPeriod.addEventListener("change", () => {
-        (body.querySelector("#gDaysBox") as HTMLElement).style.display =
-          gPeriod.value === "days_of_week" ? "flex" : "none";
+      body.querySelectorAll<HTMLButtonElement>("[data-gp]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          periodKind = btn.dataset.gp as typeof periodKind;
+          body.querySelectorAll("[data-gp]").forEach((b) => b.classList.toggle("is-on", b === btn));
+          (body.querySelector("#gDaysBox") as HTMLElement).style.display =
+            periodKind === "days_of_week" ? "flex" : "none";
+        });
       });
 
       body.querySelectorAll<HTMLButtonElement>("[data-wd]").forEach((btn) => {
@@ -234,6 +253,28 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
             selectedDays.add(wd);
           }
           btn.classList.toggle("is-on", selectedDays.has(wd));
+        });
+      });
+
+      body.querySelector("#gChecklistBtn")?.addEventListener("click", () => {
+        ctx.openPicker("关联清单", checklistOptions, selectedChecklistId, (val) => {
+          selectedChecklistId = val;
+          body.querySelector("#gChecklistVal")!.textContent = labelOf(
+            checklistOptions,
+            selectedChecklistId,
+            "不关联",
+          );
+        });
+      });
+
+      body.querySelector("#gParentBtn")?.addEventListener("click", () => {
+        ctx.openPicker("父级目标", parentOptions, selectedParentId, (val) => {
+          selectedParentId = val;
+          body.querySelector("#gParentVal")!.textContent = labelOf(
+            parentOptions,
+            selectedParentId,
+            "无父级",
+          );
         });
       });
 
@@ -257,27 +298,27 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
         }
 
         let goal_type: GoalType | null = null;
-        if (gType.value === "timer") {
+        if (goalTypeKind === "timer") {
           const mins = Math.max(1, Number(body.querySelector<HTMLInputElement>("#gTypeMins")!.value) || 60);
           goal_type = { kind: "timer", seconds: mins * 60 };
-        } else if (gType.value === "counter") {
+        } else if (goalTypeKind === "counter") {
           const cnt = Math.max(1, Number(body.querySelector<HTMLInputElement>("#gTypeCnt")!.value) || 1);
           goal_type = { kind: "counter", count: cnt };
-        } else if (gType.value === "checklist") {
+        } else if (goalTypeKind === "checklist") {
           goal_type = { kind: "checklist" };
         }
 
         let timer_type: TimerType = { kind: "stopwatch_zero" };
-        if (gTimerType.value === "fixed_timer") {
+        if (timerKind === "fixed_timer") {
           const mins = Math.max(1, Number(body.querySelector<HTMLInputElement>("#gFixedMins")!.value) || 25);
           timer_type = { kind: "fixed_timer", seconds: mins * 60 };
-        } else if (gTimerType.value === "rest_of_goal") {
+        } else if (timerKind === "rest_of_goal") {
           timer_type = { kind: "rest_of_goal" };
-        } else if (gTimerType.value === "timer_picker") {
+        } else if (timerKind === "timer_picker") {
           timer_type = { kind: "timer_picker" };
-        } else if (gTimerType.value === "stopwatch_daily") {
+        } else if (timerKind === "stopwatch_daily") {
           timer_type = { kind: "stopwatch_daily" };
-        } else if (gTimerType.value === "daytime") {
+        } else if (timerKind === "daytime") {
           const [hh, mm] = (body.querySelector<HTMLInputElement>("#gDaytime")!.value || "22:00")
             .split(":")
             .map(Number);
@@ -285,7 +326,7 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
         }
 
         const period: Period =
-          gPeriod.value === "weekly"
+          periodKind === "weekly"
             ? { kind: "weekly" }
             : { kind: "days_of_week", days: ALL_WEEKDAYS.filter((d) => selectedDays.has(d)) };
 
@@ -298,8 +339,8 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
 
         const pomoRaw = body.querySelector<HTMLInputElement>("#gPomo")!.value.trim();
         const pomodoro_secs = pomoRaw && Number(pomoRaw) > 0 ? Math.round(Number(pomoRaw)) * 60 : null;
-        const checklist_id = body.querySelector<HTMLSelectElement>("#gChecklist")!.value || null;
-        const parent_id = body.querySelector<HTMLSelectElement>("#gParent")!.value || null;
+        const checklist_id = selectedChecklistId || null;
+        const parent_id = selectedParentId || null;
         const keep_screen_on = keepBtn.classList.contains("is-on");
 
         if (existing) {
@@ -349,7 +390,12 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
 
 export function openTaskEditorSheet(
   ctx: UiContext,
-  opts: { task?: Task; defaultQueue?: TaskQueue; defaultImportant?: boolean } = {},
+  opts: {
+    task?: Task;
+    defaultQueue?: TaskQueue;
+    defaultImportant?: boolean;
+    defaultDueDate?: string | null;
+  } = {},
 ): void {
   if (!ctx.canWrite()) return;
   const existing = opts.task;
@@ -358,9 +404,17 @@ export function openTaskEditorSheet(
   const shortcuts = snap?.shortcuts ?? [];
 
   const queue = existing?.queue ?? opts.defaultQueue ?? { kind: "today" };
-  const qKind = queue.kind;
+  let qKind: TaskQueue["kind"] = queue.kind;
   const folderName = queue.kind === "folder" ? queue.name : "";
   const isImp = existing ? existing.is_important : (opts.defaultImportant ?? true);
+  const initialDue = existing?.due_date ?? opts.defaultDueDate ?? "";
+  let selectedShortcutId = existing?.shortcut_id ?? "";
+
+  const shortcutOptions: PickerOption[] = [
+    { value: "", label: "不挂载" },
+    ...shortcuts.map((s) => ({ value: s.id, label: s.name, sub: s.uri })),
+  ];
+  const scLabel = (id: string) => shortcutOptions.find((o) => o.value === id)?.label ?? "不挂载";
 
   ctx.openSheet(
     existing ? "编辑任务" : "新建任务",
@@ -387,13 +441,13 @@ export function openTaskEditorSheet(
         !isCal
           ? `
         <div class="field">
-          <label class="field-label" for="tQueue">队列</label>
-          <select class="sel" id="tQueue">
-            <option value="today" ${qKind === "today" ? "selected" : ""}>今天 (TODAY)</option>
-            <option value="tomorrow" ${qKind === "tomorrow" ? "selected" : ""}>明天 (TOMORROW)</option>
-            <option value="someday" ${qKind === "someday" ? "selected" : ""}>将来 (SOMEDAY)</option>
-            <option value="folder" ${qKind === "folder" ? "selected" : ""}>自定义文件夹</option>
-          </select>
+          <span class="field-label">队列</span>
+          <div class="pill-pick" id="tQueuePills">
+            <button type="button" class="chip-btn ${qKind === "today" ? "is-on" : ""}" data-tq="today">今天</button>
+            <button type="button" class="chip-btn ${qKind === "tomorrow" ? "is-on" : ""}" data-tq="tomorrow">明天</button>
+            <button type="button" class="chip-btn ${qKind === "someday" ? "is-on" : ""}" data-tq="someday">将来</button>
+            <button type="button" class="chip-btn ${qKind === "folder" ? "is-on" : ""}" data-tq="folder">文件夹</button>
+          </div>
         </div>
         <div class="field" id="tFolderBox" style="display:${qKind === "folder" ? "flex" : "none"};">
           <label class="field-label" for="tFolder">文件夹名称</label>
@@ -404,21 +458,16 @@ export function openTaskEditorSheet(
       }
 
       <div class="field">
-        <label class="field-label" for="tDue">截止日期（可选）</label>
-        <input class="inp" id="tDue" type="date" value="${esc(existing?.due_date ?? "")}" />
+        <label class="field-label" for="tDue">截止 / 计划日期（可选）</label>
+        <input class="inp" id="tDue" type="date" value="${esc(initialDue)}" />
       </div>
 
       <div class="field">
-        <label class="field-label" for="tShortcut">挂载快捷方式（可选）</label>
-        <select class="sel" id="tShortcut">
-          <option value="">不挂载</option>
-          ${shortcuts
-            .map(
-              (s) =>
-                `<option value="${esc(s.id)}" ${existing?.shortcut_id === s.id ? "selected" : ""}>${esc(s.name)}</option>`,
-            )
-            .join("")}
-        </select>
+        <span class="field-label">挂载快捷方式（可选）</span>
+        <button class="picker-btn picker-btn--full" id="tShortcutBtn" type="button">
+          <span class="picker-val" id="tShortcutVal">${esc(scLabel(selectedShortcutId))}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
 
       ${
@@ -442,10 +491,20 @@ export function openTaskEditorSheet(
       const impBtn = body.querySelector<HTMLButtonElement>("#tImp")!;
       impBtn.addEventListener("click", () => impBtn.classList.toggle("is-on"));
 
-      const qSel = body.querySelector<HTMLSelectElement>("#tQueue");
-      qSel?.addEventListener("change", () => {
-        const box = body.querySelector<HTMLElement>("#tFolderBox");
-        if (box) box.style.display = qSel.value === "folder" ? "flex" : "none";
+      body.querySelectorAll<HTMLButtonElement>("[data-tq]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          qKind = btn.dataset.tq as TaskQueue["kind"];
+          body.querySelectorAll("[data-tq]").forEach((b) => b.classList.toggle("is-on", b === btn));
+          const box = body.querySelector<HTMLElement>("#tFolderBox");
+          if (box) box.style.display = qKind === "folder" ? "flex" : "none";
+        });
+      });
+
+      body.querySelector("#tShortcutBtn")?.addEventListener("click", () => {
+        ctx.openPicker("挂载快捷方式", shortcutOptions, selectedShortcutId, (val) => {
+          selectedShortcutId = val;
+          body.querySelector("#tShortcutVal")!.textContent = scLabel(selectedShortcutId);
+        });
       });
 
       body.querySelector("#tResetImp")?.addEventListener("click", async () => {
@@ -474,13 +533,13 @@ export function openTaskEditorSheet(
         const notes = body.querySelector<HTMLTextAreaElement>("#tNotes")!.value.trim();
         const is_important = impBtn.classList.contains("is-on");
         const due_date = body.querySelector<HTMLInputElement>("#tDue")!.value.trim() || null;
-        const shortcut_id = body.querySelector<HTMLSelectElement>("#tShortcut")!.value || null;
+        const shortcut_id = selectedShortcutId || null;
 
         let nextQueue: TaskQueue = { kind: "today" };
-        if (qSel) {
-          if (qSel.value === "tomorrow") nextQueue = { kind: "tomorrow" };
-          else if (qSel.value === "someday") nextQueue = { kind: "someday" };
-          else if (qSel.value === "folder") {
+        if (!isCal) {
+          if (qKind === "tomorrow") nextQueue = { kind: "tomorrow" };
+          else if (qKind === "someday") nextQueue = { kind: "someday" };
+          else if (qKind === "folder") {
             const fname = body.querySelector<HTMLInputElement>("#tFolder")!.value.trim() || "未分类";
             nextQueue = { kind: "folder", name: fname };
           }
@@ -511,7 +570,11 @@ export function openTaskEditorSheet(
                 shortcut_id,
                 queue: nextQueue,
               }),
-            is_important ? "已添加到今日主页任务" : "已添加到零碎待办",
+            nextQueue.kind === "today"
+              ? is_important
+                ? "已添加到今日主页任务"
+                : "已添加到零碎待办"
+              : "任务已创建",
           );
           if (ok) ctx.closeSheet();
         }
@@ -659,7 +722,7 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
   const snap = ctx.store.getState().snapshot;
   const todayIso = snap?.logical_date ?? new Date().toISOString().slice(0, 10);
 
-  const ruleKind = existing?.rule.kind ?? "days_of_week";
+  let ruleKind: RepeatingRule["kind"] = existing?.rule.kind ?? "days_of_week";
   const intervalDays = existing?.rule.kind === "every_n_days" ? existing.rule.interval_days : 3;
   const anchorDate = existing?.rule.kind === "every_n_days" ? existing.rule.anchor_date : todayIso;
   const selectedDays = new Set<Weekday>(
@@ -681,13 +744,13 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
       </div>
 
       <div class="field">
-        <label class="field-label" for="rKind">重复规则</label>
-        <select class="sel" id="rKind">
-          <option value="days_of_week" ${ruleKind === "days_of_week" ? "selected" : ""}>按星期重复</option>
-          <option value="every_n_days" ${ruleKind === "every_n_days" ? "selected" : ""}>每 N 天</option>
-          <option value="days_of_month" ${ruleKind === "days_of_month" ? "selected" : ""}>每月指定日期</option>
-          <option value="days_of_year" ${ruleKind === "days_of_year" ? "selected" : ""}>每年指定月日</option>
-        </select>
+        <span class="field-label">重复规则</span>
+        <div class="pill-pick" id="rKindPills">
+          <button type="button" class="chip-btn ${ruleKind === "days_of_week" ? "is-on" : ""}" data-rk="days_of_week">按星期</button>
+          <button type="button" class="chip-btn ${ruleKind === "every_n_days" ? "is-on" : ""}" data-rk="every_n_days">每 N 天</button>
+          <button type="button" class="chip-btn ${ruleKind === "days_of_month" ? "is-on" : ""}" data-rk="days_of_month">每月几号</button>
+          <button type="button" class="chip-btn ${ruleKind === "days_of_year" ? "is-on" : ""}" data-rk="days_of_year">每年月日</button>
+        </div>
       </div>
 
       <div class="field" id="rDowBox" style="display:${ruleKind === "days_of_week" ? "flex" : "none"};">
@@ -736,16 +799,19 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
       </div>
     `,
     (body) => {
-      const rKind = body.querySelector<HTMLSelectElement>("#rKind")!;
-      rKind.addEventListener("change", () => {
-        (body.querySelector("#rDowBox") as HTMLElement).style.display =
-          rKind.value === "days_of_week" ? "flex" : "none";
-        (body.querySelector("#rEveryBox") as HTMLElement).style.display =
-          rKind.value === "every_n_days" ? "flex" : "none";
-        (body.querySelector("#rDomBox") as HTMLElement).style.display =
-          rKind.value === "days_of_month" ? "flex" : "none";
-        (body.querySelector("#rDoyBox") as HTMLElement).style.display =
-          rKind.value === "days_of_year" ? "flex" : "none";
+      body.querySelectorAll<HTMLButtonElement>("[data-rk]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ruleKind = btn.dataset.rk as RepeatingRule["kind"];
+          body.querySelectorAll("[data-rk]").forEach((b) => b.classList.toggle("is-on", b === btn));
+          (body.querySelector("#rDowBox") as HTMLElement).style.display =
+            ruleKind === "days_of_week" ? "flex" : "none";
+          (body.querySelector("#rEveryBox") as HTMLElement).style.display =
+            ruleKind === "every_n_days" ? "flex" : "none";
+          (body.querySelector("#rDomBox") as HTMLElement).style.display =
+            ruleKind === "days_of_month" ? "flex" : "none";
+          (body.querySelector("#rDoyBox") as HTMLElement).style.display =
+            ruleKind === "days_of_year" ? "flex" : "none";
+        });
       });
 
       body.querySelectorAll<HTMLButtonElement>("[data-rwd]").forEach((btn) => {
@@ -776,11 +842,11 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
           return;
         }
         let rule: RepeatingRule;
-        if (rKind.value === "every_n_days") {
+        if (ruleKind === "every_n_days") {
           const n = Math.max(1, Number(body.querySelector<HTMLInputElement>("#rEveryN")!.value) || 1);
           const anchor = body.querySelector<HTMLInputElement>("#rAnchor")!.value || todayIso;
           rule = { kind: "every_n_days", interval_days: n, anchor_date: anchor };
-        } else if (rKind.value === "days_of_month") {
+        } else if (ruleKind === "days_of_month") {
           const days = body
             .querySelector<HTMLInputElement>("#rDom")!
             .value.split(/[,，\s]+/)
@@ -791,7 +857,7 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
             return;
           }
           rule = { kind: "days_of_month", days };
-        } else if (rKind.value === "days_of_year") {
+        } else if (ruleKind === "days_of_year") {
           const dates = body
             .querySelector<HTMLInputElement>("#rDoy")!
             .value.split(/[,，\s]+/)
@@ -831,6 +897,13 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
 export function openNoteEditorSheet(ctx: UiContext, existing?: Note): void {
   if (!ctx.canWrite()) return;
   const folders = ctx.store.getState().snapshot?.note_folders ?? [];
+  let selectedFolderId = existing?.folder_id ?? "";
+  const folderOptions: PickerOption[] = [
+    { value: "", label: "无目录" },
+    ...folders.map((f) => ({ value: f.id, label: f.name })),
+  ];
+  const folderLabel = (id: string) => folderOptions.find((o) => o.value === id)?.label ?? "无目录";
+
   ctx.openSheet(
     existing ? "编辑笔记" : "新建笔记",
     `
@@ -839,16 +912,11 @@ export function openNoteEditorSheet(ctx: UiContext, existing?: Note): void {
         <input class="inp" id="nTitle" placeholder="笔记标题" value="${esc(existing?.title ?? "")}" />
       </div>
       <div class="field">
-        <label class="field-label" for="nFolder">目录（可选）</label>
-        <select class="sel" id="nFolder">
-          <option value="">无目录</option>
-          ${folders
-            .map(
-              (f) =>
-                `<option value="${esc(f.id)}" ${existing?.folder_id === f.id ? "selected" : ""}>${esc(f.name)}</option>`,
-            )
-            .join("")}
-        </select>
+        <span class="field-label">目录（可选）</span>
+        <button class="picker-btn picker-btn--full" id="nFolderBtn" type="button">
+          <span class="picker-val" id="nFolderVal">${esc(folderLabel(selectedFolderId))}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
       </div>
       <div class="field">
         <label class="field-label" for="nBody">内容</label>
@@ -868,6 +936,13 @@ export function openNoteEditorSheet(ctx: UiContext, existing?: Note): void {
       </div>
     `,
     (body) => {
+      body.querySelector("#nFolderBtn")?.addEventListener("click", () => {
+        ctx.openPicker("选择笔记目录", folderOptions, selectedFolderId, (val) => {
+          selectedFolderId = val;
+          body.querySelector("#nFolderVal")!.textContent = folderLabel(selectedFolderId);
+        });
+      });
+
       const pinBtn = body.querySelector<HTMLButtonElement>("#nPin")!;
       pinBtn.addEventListener("click", () => pinBtn.classList.toggle("is-on"));
 
@@ -884,7 +959,7 @@ export function openNoteEditorSheet(ctx: UiContext, existing?: Note): void {
           return;
         }
         const content = body.querySelector<HTMLTextAreaElement>("#nBody")!.value;
-        const folder_id = body.querySelector<HTMLSelectElement>("#nFolder")!.value || null;
+        const folder_id = selectedFolderId || null;
         const pinned = pinBtn.classList.contains("is-on");
 
         if (existing) {

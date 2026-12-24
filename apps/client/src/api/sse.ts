@@ -12,11 +12,16 @@ export interface EventStreamOptions {
   token?: string | null;
   sinceVersion?: number;
   fetchImpl?: typeof fetch;
+  /** Reconnect if no bytes (including `: keepalive`) arrive within this window. Server keepalive is 15s. */
+  heartbeatTimeoutMs?: number;
+  /** Abort hanging initial TCP/TLS handshakes after this timeout. */
+  connectTimeoutMs?: number;
 }
 
 /**
  * Fetch-based SSE client supporting `Authorization: Bearer` headers (required on Android Tauri WebView
- * where browser `EventSource` cannot attach custom Authorization headers) and `Last-Event-ID` resume.
+ * where browser `EventSource` cannot attach custom Authorization headers), `Last-Event-ID` resume,
+ * heartbeat liveness detection for silent Android Doze drops, and instant foreground reconnect.
  */
 export class InpaceEventStream {
   private baseUrl: string;
@@ -24,8 +29,13 @@ export class InpaceEventStream {
   private lastVersion: number;
   private readonly fetchImpl: typeof fetch;
   private readonly callbacks: EventStreamCallbacks;
+  private readonly heartbeatTimeoutMs: number;
+  private readonly connectTimeoutMs: number;
   private abortController: AbortController | null = null;
   private running = false;
+  private lastActivityMs = 0;
+  private wakeSleepFn: (() => void) | null = null;
+  private forceImmediateRetry = false;
 
   constructor(options: EventStreamOptions, callbacks: EventStreamCallbacks) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -33,12 +43,23 @@ export class InpaceEventStream {
     this.lastVersion = options.sinceVersion ?? 0;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.callbacks = callbacks;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 35_000;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
   }
 
   updateLastVersion(version: number): void {
     if (version > this.lastVersion) {
       this.lastVersion = version;
     }
+  }
+
+  getLastActivityMs(): number {
+    return this.lastActivityMs;
+  }
+
+  isStale(maxSilenceMs = 25_000): boolean {
+    if (this.lastActivityMs === 0) return true;
+    return Date.now() - this.lastActivityMs > maxSilenceMs;
   }
 
   start(): void {
@@ -53,15 +74,60 @@ export class InpaceEventStream {
     this.running = false;
     this.abortController?.abort();
     this.abortController = null;
+    this.wakeSleep();
     this.callbacks.onStateChange?.("disconnected");
+  }
+
+  /**
+   * Aborts any stalled socket or pending backoff delay and reconnects immediately with reset backoff.
+   */
+  reconnectNow(): void {
+    if (!this.running) {
+      this.start();
+      return;
+    }
+    this.forceImmediateRetry = true;
+    this.abortController?.abort();
+    this.wakeSleep();
+  }
+
+  private wakeSleep(): void {
+    const fn = this.wakeSleepFn;
+    this.wakeSleepFn = null;
+    fn?.();
+  }
+
+  private sleepCancellable(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.wakeSleepFn = null;
+        resolve();
+      }, ms);
+      this.wakeSleepFn = () => {
+        clearTimeout(timer);
+        this.wakeSleepFn = null;
+        resolve();
+      };
+    });
   }
 
   private async loop(): Promise<void> {
     let backoffMs = 1000;
 
     while (this.running) {
+      if (this.forceImmediateRetry) {
+        backoffMs = 1000;
+        this.forceImmediateRetry = false;
+      }
+
       this.callbacks.onStateChange?.("connecting");
-      this.abortController = new AbortController();
+      const controller = new AbortController();
+      this.abortController = controller;
+      let connectTimedOut = false;
+      const connectTimer = setTimeout(() => {
+        connectTimedOut = true;
+        controller.abort();
+      }, this.connectTimeoutMs);
 
       try {
         const headers: Record<string, string> = {
@@ -79,8 +145,9 @@ export class InpaceEventStream {
           method: "GET",
           headers,
           credentials: "include",
-          signal: this.abortController.signal,
+          signal: controller.signal,
         });
+        clearTimeout(connectTimer);
 
         if (resp.status === 401) {
           this.callbacks.onStateChange?.("unauthorized", "Unauthorized SSE connection");
@@ -92,31 +159,72 @@ export class InpaceEventStream {
         }
 
         backoffMs = 1000;
+        this.lastActivityMs = Date.now();
         this.callbacks.onStateChange?.("connected");
-        await this.readStream(resp.body);
+        await this.readStream(resp.body, controller);
+
+        if (this.running && !this.forceImmediateRetry) {
+          this.callbacks.onStateChange?.("disconnected", "SSE stream closed by server");
+        }
       } catch (err) {
+        clearTimeout(connectTimer);
         if (!this.running) {
           return;
         }
-        const msg = err instanceof Error ? err.message : String(err);
-        this.callbacks.onStateChange?.("disconnected", msg);
+        const msg = connectTimedOut
+          ? "SSE connect timeout"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+        if (!this.forceImmediateRetry) {
+          this.callbacks.onStateChange?.("disconnected", msg);
+        }
+      } finally {
+        clearTimeout(connectTimer);
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
       }
 
       if (!this.running) {
         return;
       }
+      if (this.forceImmediateRetry) {
+        backoffMs = 1000;
+        this.forceImmediateRetry = false;
+        continue;
+      }
 
-      await sleep(backoffMs);
+      await this.sleepCancellable(backoffMs);
       backoffMs = Math.min(backoffMs * 2, 30_000);
     }
   }
 
-  private async readStream(body: ReadableStream<Uint8Array>): Promise<void> {
+  private async readStream(
+    body: ReadableStream<Uint8Array>,
+    controller: AbortController,
+  ): Promise<void> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     let eventName = "";
     let dataLines: string[] = [];
+    let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatExpired = false;
+
+    const resetWatchdog = () => {
+      if (heartbeatTimer !== null) {
+        clearTimeout(heartbeatTimer);
+      }
+      if (this.heartbeatTimeoutMs > 0) {
+        heartbeatTimer = setTimeout(() => {
+          heartbeatExpired = true;
+          controller.abort();
+        }, this.heartbeatTimeoutMs);
+      }
+    };
+
+    resetWatchdog();
 
     try {
       while (this.running) {
@@ -124,6 +232,8 @@ export class InpaceEventStream {
         if (done) {
           return;
         }
+        this.lastActivityMs = Date.now();
+        resetWatchdog();
         buffer += decoder.decode(value, { stream: true });
 
         let newlineIdx = buffer.indexOf("\n");
@@ -145,7 +255,7 @@ export class InpaceEventStream {
             eventName = "";
             dataLines = [];
           } else if (line.startsWith(":")) {
-            // Keepalive comment
+            // Keepalive comment — already reset watchdog above.
           } else if (line.startsWith("event:")) {
             eventName = line.slice(6).trim();
           } else if (line.startsWith("data:")) {
@@ -160,12 +270,20 @@ export class InpaceEventStream {
           newlineIdx = buffer.indexOf("\n");
         }
       }
+    } catch (err) {
+      if (heartbeatExpired) {
+        throw new Error("SSE heartbeat timeout");
+      }
+      throw err;
     } finally {
-      reader.releaseLock();
+      if (heartbeatTimer !== null) {
+        clearTimeout(heartbeatTimer);
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore release errors when stream is already cancelled.
+      }
     }
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

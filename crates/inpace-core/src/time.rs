@@ -134,6 +134,12 @@ pub fn logical_day_bounds(
     Ok((start, end))
 }
 
+/// Determines the civil calendar date (`YYYY-MM-DD`) of `ts_ms` in `tz` without applying `day_start_offset_secs`.
+pub fn civil_date(ts_ms: i64, tz: &TimeZone) -> Result<Date, TimeError> {
+    let ts = Timestamp::from_millisecond(ts_ms).map_err(|_| TimeError::InvalidTimestamp(ts_ms))?;
+    Ok(ts.to_zoned(tz.clone()).date())
+}
+
 /// Determines the logical date that `ts_ms` belongs to, honoring `day_start_offset_secs`
 /// and timezone DST transitions cleanly.
 pub fn logical_date(
@@ -142,8 +148,7 @@ pub fn logical_date(
     day_start_offset_secs: i64,
 ) -> Result<Date, TimeError> {
     validate_day_start_offset(day_start_offset_secs)?;
-    let ts = Timestamp::from_millisecond(ts_ms).map_err(|_| TimeError::InvalidTimestamp(ts_ms))?;
-    let civil_date = ts.to_zoned(tz.clone()).date();
+    let civil_date = civil_date(ts_ms, tz)?;
     let boundary = logical_day_start_ms(civil_date, tz, day_start_offset_secs)?;
     if ts_ms < boundary {
         civil_date

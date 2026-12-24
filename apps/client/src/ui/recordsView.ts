@@ -16,38 +16,125 @@ import {
   fmtOffsetRange,
   fmtRelativeDayLabel,
   logicalDateOfMs,
+  logicalDayStartMs,
   resolveGoalColor,
 } from "./format";
 
 const DAY_MS = 86_400_000;
 
+export type CustomRangeSpec =
+  | { kind: "all" }
+  | { kind: "range"; fromDate: string; toDate: string };
+
 export class RecordsController {
   mode: RecordsMode = "list";
   daysBack = 7;
-  selectedDateIso: string | null = null;
-  calYear: number | null = null;
-  calMonth: number | null = null; // 1..12
+  customSpec: CustomRangeSpec = { kind: "all" };
 
   private timelineCache: TimelineResponse | null = null;
-  private monthTimelineCache: { key: string; data: TimelineResponse } | null = null;
   private statsCache: { key: string; data: StatsResponse } | null = null;
   private loading = false;
 
   invalidateCaches(): void {
     this.timelineCache = null;
-    this.monthTimelineCache = null;
     this.statsCache = null;
   }
 
-  private ensureDateDefaults(snap: SnapshotResponse): void {
-    if (!this.selectedDateIso) {
-      this.selectedDateIso = snap.logical_date;
-    }
-    if (this.calYear === null || this.calMonth === null) {
-      const [y, m] = snap.logical_date.split("-").map(Number);
-      this.calYear = y || new Date().getFullYear();
-      this.calMonth = m || new Date().getMonth() + 1;
-    }
+  openCustomRangeSheet(ctx: UiContext): void {
+    const snap = ctx.store.getState().snapshot;
+    const todayIso = snap?.logical_date ?? new Date().toISOString().slice(0, 10);
+    const isAll = this.customSpec.kind === "all";
+    const defaultFrom =
+      this.customSpec.kind === "range" ? this.customSpec.fromDate : addDaysIso(todayIso, -13);
+    const defaultTo = this.customSpec.kind === "range" ? this.customSpec.toDate : todayIso;
+
+    const [y, m] = todayIso.split("-").map(Number);
+    const thisMonthStart = `${y}-${String(m).padStart(2, "0")}-01`;
+    const prevMonthYear = m === 1 ? y - 1 : y;
+    const prevMonthNum = m === 1 ? 12 : m - 1;
+    const prevMonthDays = new Date(Date.UTC(prevMonthYear, prevMonthNum, 0)).getUTCDate();
+    const prevMonthStart = `${prevMonthYear}-${String(prevMonthNum).padStart(2, "0")}-01`;
+    const prevMonthEnd = `${prevMonthYear}-${String(prevMonthNum).padStart(2, "0")}-${String(prevMonthDays).padStart(2, "0")}`;
+    const last90Start = addDaysIso(todayIso, -89);
+    const thisYearStart = `${y}-01-01`;
+
+    ctx.openSheet(
+      "自定义统计范围",
+      `
+        <button class="sheet-opt ${isAll ? "is-sel" : ""}" id="recCustAll" type="button">
+          <div>
+            <div style="font-weight:500;">全部（全部历史记录）</div>
+            <div class="sec-sub">汇总自第一条时间流切点至今的全部投入</div>
+          </div>
+          <span>${isAll ? "✓" : "›"}</span>
+        </button>
+
+        <div class="field" style="margin-top:12px;">
+          <span class="field-label">快捷范围</span>
+          <div class="pill-pick">
+            <button class="chip-btn" data-preset="thisMonth" type="button">本月</button>
+            <button class="chip-btn" data-preset="prevMonth" type="button">上月</button>
+            <button class="chip-btn" data-preset="90d" type="button">近 90 天</button>
+            <button class="chip-btn" data-preset="thisYear" type="button">今年</button>
+          </div>
+        </div>
+
+        <div class="field-row" style="margin-bottom:12px;">
+          <div class="field" style="flex:1; margin:0;">
+            <label class="field-label" for="recCustFrom">开始日期</label>
+            <input class="inp" id="recCustFrom" type="date" value="${esc(defaultFrom)}" />
+          </div>
+          <div class="field" style="flex:1; margin:0;">
+            <label class="field-label" for="recCustTo">结束日期</label>
+            <input class="inp" id="recCustTo" type="date" value="${esc(defaultTo)}" />
+          </div>
+        </div>
+
+        <button class="btn-fill" id="recCustApply" type="button" style="width:100%;">应用自定义范围</button>
+      `,
+      (body) => {
+        const applySpec = (spec: CustomRangeSpec) => {
+          this.customSpec = spec;
+          this.mode = "custom";
+          this.statsCache = null;
+          ctx.closeSheet();
+          ctx.refreshRecordsView({ forceFetch: true });
+        };
+
+        body.querySelector("#recCustAll")?.addEventListener("click", () => {
+          applySpec({ kind: "all" });
+        });
+
+        body.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const p = btn.dataset.preset;
+            if (p === "thisMonth") {
+              applySpec({ kind: "range", fromDate: thisMonthStart, toDate: todayIso });
+            } else if (p === "prevMonth") {
+              applySpec({ kind: "range", fromDate: prevMonthStart, toDate: prevMonthEnd });
+            } else if (p === "90d") {
+              applySpec({ kind: "range", fromDate: last90Start, toDate: todayIso });
+            } else if (p === "thisYear") {
+              applySpec({ kind: "range", fromDate: thisYearStart, toDate: todayIso });
+            }
+          });
+        });
+
+        body.querySelector("#recCustApply")?.addEventListener("click", () => {
+          const fromDate = body.querySelector<HTMLInputElement>("#recCustFrom")!.value.trim();
+          const toDate = body.querySelector<HTMLInputElement>("#recCustTo")!.value.trim();
+          if (!fromDate || !toDate) {
+            ctx.toast("请选择开始和结束日期");
+            return;
+          }
+          if (fromDate > toDate) {
+            ctx.toast("开始日期不能晚于结束日期");
+            return;
+          }
+          applySpec({ kind: "range", fromDate, toDate });
+        });
+      },
+    );
   }
 
   async render(
@@ -62,19 +149,23 @@ export class RecordsController {
       mainEl.innerHTML = `<div class="tl-sheet glass"><div class="empty-row">正在同步记录...</div></div>`;
       return;
     }
-    this.ensureDateDefaults(snap);
 
     offsetEl.textContent = fmtOffsetRange(snap.settings.day_start_offset_seconds);
 
     if (this.mode === "list") {
       titleEl.textContent = "向上滑动查看更早记录";
       await this.renderTimeline(mainEl, snap, ctx, opts);
-    } else if (this.mode === "calendar") {
-      titleEl.textContent = `${this.calYear}年${this.calMonth}月`;
-      await this.renderCalendar(mainEl, snap, ctx, opts.forceFetch ?? false);
     } else {
       const label =
-        this.mode === "today" ? "今日统计" : this.mode === "7d" ? "近 7 天统计" : "近 30 天统计";
+        this.mode === "today"
+          ? "今日统计"
+          : this.mode === "7d"
+            ? "近 7 天统计"
+            : this.mode === "30d"
+              ? "近 30 天统计"
+              : this.customSpec.kind === "all"
+                ? "全部历史统计"
+                : `${this.customSpec.fromDate} ~ ${this.customSpec.toDate}`;
       titleEl.textContent = label;
       await this.renderStats(mainEl, snap, ctx, opts.forceFetch ?? false);
     }
@@ -149,7 +240,10 @@ export class RecordsController {
           spanById.set(`${sp.interval.id}_${sp.start_ms}`, sp);
           const meta = describeIntervalTarget(sp.interval.target, snap);
           const mins = Math.max(1, Math.round(sp.duration_ms / 60_000));
-          const durLabel = sp.duration_ms < 60_000 ? `${Math.max(0, Math.round(sp.duration_ms / 1000))}s` : fmtMins(mins);
+          const durLabel =
+            sp.duration_ms < 60_000
+              ? `${Math.max(0, Math.round(sp.duration_ms / 1000))}s`
+              : fmtMins(mins);
           const h = Math.round(Math.min(168, Math.max(22, 16 + Math.pow(mins, 0.76) * 2.0)));
           const glow = meta.isRest ? "transparent" : `${meta.color}55`;
           const startStr = fmtHHMM(sp.start_ms, tz);
@@ -209,7 +303,7 @@ export class RecordsController {
     });
 
     if (opts.scrollToDate !== false) {
-      const targetDay = opts.scrollToDate || this.selectedDateIso || snap.logical_date;
+      const targetDay = opts.scrollToDate || snap.logical_date;
       requestAnimationFrame(() => {
         const anchor = document.getElementById(`tlDay_${targetDay}`);
         if (anchor) {
@@ -219,186 +313,40 @@ export class RecordsController {
     }
   }
 
-  private async renderCalendar(
-    mainEl: HTMLElement,
-    snap: SnapshotResponse,
-    ctx: UiContext,
-    forceFetch: boolean,
-  ): Promise<void> {
-    const year = this.calYear!;
-    const month = this.calMonth!;
-    const monthKey = `${year}-${String(month).padStart(2, "0")}_${snap.state_version}`;
-
-    // Query generous range covering the whole month with timezone/day_start buffer.
-    const firstUtc = Date.UTC(year, month - 1, 1) - DAY_MS;
-    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const lastUtc = Date.UTC(year, month - 1, daysInMonth + 1) + DAY_MS;
-
-    if (forceFetch || !this.monthTimelineCache || this.monthTimelineCache.key !== monthKey) {
-      if (!this.monthTimelineCache) {
-        mainEl.innerHTML = `<div class="tl-sheet glass"><div class="empty-row">加载月历记录...</div></div>`;
-      }
-      try {
-        const data = await ctx.store.api.getTimeline(firstUtc, lastUtc);
-        this.monthTimelineCache = { key: monthKey, data };
-      } catch (err) {
-        mainEl.innerHTML = `<div class="tl-sheet glass"><div class="empty-row">加载失败：${esc(
-          err instanceof Error ? err.message : String(err),
-        )}</div></div>`;
-        return;
-      }
-    }
-
-    const tz = snap.settings.timezone;
-    const offset = snap.settings.day_start_offset_seconds;
-    const byDay = new Map<string, IntervalSpan[]>();
-    for (const sp of this.monthTimelineCache.data.spans) {
-      const dk = logicalDateOfMs(sp.start_ms, tz, offset);
-      const arr = byDay.get(dk) ?? [];
-      arr.push(sp);
-      byDay.set(dk, arr);
-    }
-
-    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay(); // 0=Sun
-    let cells = "";
-    for (let i = 0; i < firstWeekday; i++) {
-      cells += `<div class="cal-cell is-blank"></div>`;
-    }
-    for (let d = 1; d <= daysInMonth; d++) {
-      const iso = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-      const list = byDay.get(iso) ?? [];
-      const colors: string[] = [];
-      for (const sp of list) {
-        const m = describeIntervalTarget(sp.interval.target, snap);
-        if (!m.isRest && !colors.includes(m.color)) {
-          colors.push(m.color);
-          if (colors.length >= 3) break;
-        }
-      }
-      const dots = colors.length
-        ? `<span class="cal-dots">${colors.map((c) => `<i style="background:${c};"></i>`).join("")}</span>`
-        : `<span class="cal-dots"></span>`;
-      const selClass = iso === this.selectedDateIso ? "is-sel" : "";
-      const todayClass = iso === snap.logical_date ? "is-today" : "";
-      cells += `<button class="cal-cell ${selClass} ${todayClass}" data-cd="${iso}" type="button"><span>${d}</span>${dots}</button>`;
-    }
-
-    const selIso = this.selectedDateIso!;
-    const selList = byDay.get(selIso) ?? [];
-    const totalFocusMins = Math.round(
-      selList
-        .filter((sp) => !describeIntervalTarget(sp.interval.target, snap).isRest)
-        .reduce((acc, sp) => acc + sp.duration_ms, 0) / 60_000,
-    );
-
-    const selMarkers = snap.calendar_markers.filter((m) => {
-      if (m.start_date) {
-        return m.end_date ? selIso >= m.start_date && selIso < m.end_date : m.start_date === selIso;
-      }
-      return false;
-    });
-
-    mainEl.innerHTML = `
-      <div class="tl-sheet glass" style="gap:10px; margin-bottom:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <button class="chip-btn" id="calPrev" type="button" style="height:26px; padding:0 9px;">‹</button>
-            <span style="font-size:13.5px; font-weight:600;">${year} 年 ${month} 月</span>
-            <button class="chip-btn" id="calNext" type="button" style="height:26px; padding:0 9px;">›</button>
-          </div>
-          <span class="sec-sub">当日专注 ${fmtMins(totalFocusMins)}</span>
-        </div>
-        <div class="cal-wk"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
-        <div class="cal-days">${cells}</div>
-      </div>
-
-      <div class="card-list glass">
-        <div class="set-row">
-          <div>
-            <span style="font-weight:600;">${esc(fmtRelativeDayLabel(selIso, snap.logical_date))}</span>
-            ${selMarkers.map((m) => `<span class="badge badge--sand" style="margin-left:6px;">${esc(m.title)}</span>`).join("")}
-          </div>
-          <button class="chip-btn is-on" id="jumpTlBtn" type="button">在时间轴查看</button>
-        </div>
-        ${
-          selList.length
-            ? selList
-                .map((sp) => {
-                  const meta = describeIntervalTarget(sp.interval.target, snap);
-                  const mins = Math.max(1, Math.round(sp.duration_ms / 60_000));
-                  return `
-                    <div class="set-row" style="padding:10px 15px;">
-                      <div style="display:flex; align-items:center; gap:9px; min-width:0;">
-                        <span class="tile-dot" style="background:${meta.color};"></span>
-                        <span style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(fmtHHMM(sp.start_ms, tz))} · ${esc(meta.title)}</span>
-                      </div>
-                      <span style="font-family:var(--font-mono); font-size:12px; color:var(--ink-3); flex-shrink:0;">${fmtMins(mins)}</span>
-                    </div>
-                  `;
-                })
-                .join("")
-            : `<div class="empty-row">该日暂无活动记录</div>`
-        }
-      </div>
-    `;
-
-    mainEl.querySelector("#calPrev")?.addEventListener("click", () => {
-      if (this.calMonth === 1) {
-        this.calYear = year - 1;
-        this.calMonth = 12;
-      } else {
-        this.calMonth = month - 1;
-      }
-      ctx.refreshRecordsView();
-    });
-
-    mainEl.querySelector("#calNext")?.addEventListener("click", () => {
-      if (this.calMonth === 12) {
-        this.calYear = year + 1;
-        this.calMonth = 1;
-      } else {
-        this.calMonth = month + 1;
-      }
-      ctx.refreshRecordsView();
-    });
-
-    mainEl.querySelectorAll<HTMLButtonElement>("[data-cd]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.selectedDateIso = btn.dataset.cd!;
-        ctx.refreshRecordsView();
-      });
-    });
-
-    mainEl.querySelector("#jumpTlBtn")?.addEventListener("click", () => {
-      // Ensure timeline window reaches back to selectedDateIso.
-      const todayMs = Date.parse(`${snap.logical_date}T00:00:00Z`);
-      const selMs = Date.parse(`${selIso}T00:00:00Z`);
-      const diffDays = Math.max(1, Math.ceil((todayMs - selMs) / DAY_MS) + 2);
-      if (diffDays > this.daysBack) {
-        this.daysBack = Math.min(90, diffDays);
-      }
-      this.mode = "list";
-      ctx.refreshRecordsView({ scrollToDate: selIso });
-    });
-  }
-
   private async renderStats(
     mainEl: HTMLElement,
     snap: SnapshotResponse,
     ctx: UiContext,
     forceFetch: boolean,
   ): Promise<void> {
-    const spanDays = this.mode === "today" ? 1 : this.mode === "7d" ? 7 : 30;
-    const fromMs = snap.day_start_ms - (spanDays - 1) * DAY_MS;
-    const toMs = snap.day_end_ms;
-    const cacheKey = `${this.mode}_${snap.state_version}_${fromMs}`;
+    const tz = snap.settings.timezone;
+    const offset = snap.settings.day_start_offset_seconds;
+
+    let cacheKey: string;
+    let fetcher: () => Promise<StatsResponse>;
+
+    if (this.mode === "custom" && this.customSpec.kind === "all") {
+      cacheKey = `custom_all_${snap.state_version}`;
+      fetcher = () => ctx.store.api.getStatsAll();
+    } else if (this.mode === "custom" && this.customSpec.kind === "range") {
+      const fromMs = logicalDayStartMs(this.customSpec.fromDate, tz, offset);
+      const toMs = logicalDayStartMs(addDaysIso(this.customSpec.toDate, 1), tz, offset);
+      cacheKey = `custom_${this.customSpec.fromDate}_${this.customSpec.toDate}_${snap.state_version}`;
+      fetcher = () => ctx.store.api.getStats(fromMs, toMs);
+    } else {
+      const spanDays = this.mode === "today" ? 1 : this.mode === "7d" ? 7 : 30;
+      const fromMs = snap.day_start_ms - (spanDays - 1) * DAY_MS;
+      const toMs = snap.day_end_ms;
+      cacheKey = `${this.mode}_${snap.state_version}_${fromMs}`;
+      fetcher = () => ctx.store.api.getStats(fromMs, toMs);
+    }
 
     if (forceFetch || !this.statsCache || this.statsCache.key !== cacheKey) {
       if (!this.statsCache) {
         mainEl.innerHTML = `<div class="tl-sheet glass"><div class="empty-row">加载统计...</div></div>`;
       }
       try {
-        const data = await ctx.store.api.getStats(fromMs, toMs);
+        const data = await fetcher();
         this.statsCache = { key: cacheKey, data };
       } catch (err) {
         mainEl.innerHTML = `<div class="tl-sheet glass"><div class="empty-row">加载失败：${esc(
@@ -409,12 +357,19 @@ export class RecordsController {
     }
 
     const stats = this.statsCache.data;
-    const rangeTitle =
-      this.mode === "today"
-        ? `今日统计 (${addDaysIso(snap.logical_date, 0)})`
-        : this.mode === "7d"
-          ? "近 7 天统计"
-          : "近 30 天统计";
+    let rangeTitle: string;
+    if (this.mode === "today") {
+      rangeTitle = `今日统计 (${addDaysIso(snap.logical_date, 0)})`;
+    } else if (this.mode === "7d") {
+      rangeTitle = "近 7 天统计";
+    } else if (this.mode === "30d") {
+      rangeTitle = "近 30 天统计";
+    } else if (this.customSpec.kind === "all") {
+      const sinceIso = logicalDateOfMs(stats.from_ms, tz, offset);
+      rangeTitle = `全部历史统计 · 自 ${sinceIso} 起`;
+    } else {
+      rangeTitle = `自定义统计 (${this.customSpec.fromDate} ~ ${this.customSpec.toDate})`;
+    }
 
     interface Row {
       name: string;
@@ -505,7 +460,14 @@ export class RecordsController {
 
     mainEl.innerHTML = `
       <div class="tl-sheet glass" style="gap:4px; padding:14px 16px;">
-        <div style="font-size:12px; color:var(--ink-3);">${esc(rangeTitle)} · 有效投入</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="font-size:12px; color:var(--ink-3);">${esc(rangeTitle)} · 有效投入</div>
+          ${
+            this.mode === "custom"
+              ? `<button class="chip-btn is-on" id="recCustEdit" type="button" style="height:24px; padding:0 9px;">修改范围</button>`
+              : ""
+          }
+        </div>
         <div style="font-family:var(--font-mono); font-size:24px; font-weight:600; color:var(--ink-1);">${fmtMins(focusMins)}</div>
         <div style="font-size:12px; color:var(--ink-2);">目标 ${fmtMins(goalMins)} · 独立任务 ${fmtMins(taskMins)}</div>
       </div>
@@ -513,5 +475,9 @@ export class RecordsController {
       ${renderGroup("任务（Tasks）", fmtMins(taskMins), taskRows, "暂无任务投入")}
       ${renderGroup("休息与空闲", "", otherRows.map((r) => ({ ...r, color: COLOR_REST })), "暂无记录")}
     `;
+
+    mainEl.querySelector("#recCustEdit")?.addEventListener("click", () => {
+      this.openCustomRangeSheet(ctx);
+    });
   }
 }

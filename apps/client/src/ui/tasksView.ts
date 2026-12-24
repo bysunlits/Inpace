@@ -1,53 +1,120 @@
-import type { TaskView } from "../types/inpace";
+import type { Repeating, SnapshotResponse, TaskView } from "../types/inpace";
 import type { TasksSegment, UiContext } from "./context";
-import { esc, fmtRepeatingRule, fmtSecsCompact, fmtTaskSchedule } from "./format";
+import {
+  COLOR_JADE,
+  COLOR_MIST,
+  COLOR_REST,
+  COLOR_SAND,
+  addDaysIso,
+  esc,
+  fmtRelativeDayLabel,
+  fmtRepeatingRule,
+  fmtSecsCompact,
+  fmtTaskSchedule,
+  markerMatchesDate,
+  repeatingMatchesDate,
+  taskCalendarDate,
+} from "./format";
 
-export function renderTasksView(
-  container: HTMLElement,
-  segment: TasksSegment,
-  ctx: UiContext,
-): void {
-  const snap = ctx.store.getState().snapshot;
-  if (!snap) {
-    container.innerHTML = `<div class="card-list glass"><div class="empty-row">正在加载待办...</div></div>`;
-    return;
+function taskSortKey(tv: TaskView, tz: string, todayIso: string): string {
+  const d = taskCalendarDate(tv.task, tz, todayIso) ?? "9999-99-99";
+  const ts = tv.task.start_at_ms ?? tv.task.due_at_ms ?? Number.MAX_SAFE_INTEGER;
+  const tsStr = String(ts).padStart(16, "0");
+  return `${d}_${tsStr}_${tv.task.is_important ? "0" : "1"}_${tv.task.title}`;
+}
+
+export class TasksController {
+  calYear: number | null = null;
+  calMonth: number | null = null; // 1..12
+  selectedDateIso: string | null = null;
+
+  private ensureDateDefaults(snap: SnapshotResponse): void {
+    if (!this.selectedDateIso) {
+      this.selectedDateIso = snap.logical_date;
+    }
+    if (this.calYear === null || this.calMonth === null) {
+      const [y, m] = snap.logical_date.split("-").map(Number);
+      this.calYear = y || new Date().getFullYear();
+      this.calMonth = m || new Date().getMonth() + 1;
+    }
   }
 
-  const tz = snap.settings.timezone;
+  render(container: HTMLElement, segment: TasksSegment, ctx: UiContext): void {
+    const snap = ctx.store.getState().snapshot;
+    if (!snap) {
+      container.innerHTML = `<div class="card-list glass"><div class="empty-row">正在加载待办...</div></div>`;
+      return;
+    }
 
-  if (segment === "small") {
+    this.ensureDateDefaults(snap);
+
+    if (segment === "small") {
+      this.renderSmallTasks(container, snap, ctx);
+    } else if (segment === "calendar") {
+      this.renderCalendar(container, snap, ctx);
+    } else if (segment === "all") {
+      this.renderAllTasks(container, snap, ctx);
+    } else {
+      this.renderRepeatings(container, snap, ctx);
+    }
+  }
+
+  private renderSmallTasks(container: HTMLElement, snap: SnapshotResponse, ctx: UiContext): void {
+    const tz = snap.settings.timezone;
+    const todayIso = snap.logical_date;
     const list = snap.small_tasks;
+
+    const upcomingCalSmall = snap.other_tasks
+      .filter(
+        (tv) =>
+          tv.task.status === "open" &&
+          !tv.task.is_important &&
+          tv.task.source.kind === "calendar",
+      )
+      .sort((a, b) => taskSortKey(a, tz, todayIso).localeCompare(taskSortKey(b, tz, todayIso)));
+
+    const renderSmallRow = (tv: TaskView) => {
+      const t = tv.task;
+      const sched = fmtTaskSchedule(t, tz, todayIso);
+      return `
+        <div class="task-row">
+          <button class="chk" data-sc="${esc(t.id)}" type="button" data-w="1" aria-label="完成"></button>
+          <button class="task-body" data-se="${esc(t.id)}" type="button">
+            <div class="task-name">${esc(t.title)}</div>
+            <div class="task-sub">
+              ${sched ? `<span>${esc(sched)}</span>` : ""}
+              ${t.source.kind === "calendar" ? `<span class="badge badge--mist">日历</span>` : ""}
+            </div>
+          </button>
+          <button class="chip-btn" data-sp="${esc(t.id)}" type="button" data-w="1">置顶</button>
+        </div>
+      `;
+    };
+
     container.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <button class="btn-glass" id="tStartSmall" type="button" data-w="1">开始「零碎待办」计时</button>
         <button class="btn-fill" id="tAddSmall" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 记一条</button>
       </div>
       <div class="card-list glass">
-        ${
-          list.length
-            ? list
-                .map((tv) => {
-                  const t = tv.task;
-                  const sched = fmtTaskSchedule(t, tz);
-                  return `
-                    <div class="task-row">
-                      <button class="chk" data-sc="${esc(t.id)}" type="button" data-w="1" aria-label="完成"></button>
-                      <button class="task-body" data-se="${esc(t.id)}" type="button">
-                        <div class="task-name">${esc(t.title)}</div>
-                        <div class="task-sub">
-                          ${sched ? `<span>${esc(sched)}</span>` : ""}
-                          ${t.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
-                        </div>
-                      </button>
-                      <button class="chip-btn" data-sp="${esc(t.id)}" type="button" data-w="1">置顶</button>
-                    </div>
-                  `;
-                })
-                .join("")
-            : `<div class="empty-row">零碎待办已清空</div>`
-        }
+        ${list.length ? list.map(renderSmallRow).join("") : `<div class="empty-row">今日零碎待办已清空</div>`}
       </div>
+      ${
+        upcomingCalSmall.length
+          ? `
+        <div class="sec-title">
+          <span>即将到来的日历零碎事项 (${upcomingCalSmall.length})</span>
+          <button class="chip-btn" id="tJumpCal" type="button" style="height:24px; padding:0 9px;">日历查看</button>
+        </div>
+        <div class="card-list glass">
+          ${upcomingCalSmall.map(renderSmallRow).join("")}
+        </div>
+      `
+          : ""
+      }
     `;
+
+    const combined = [...list, ...upcomingCalSmall];
 
     container.querySelector("#tStartSmall")?.addEventListener("click", () => {
       void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已切入：零碎待办");
@@ -56,6 +123,14 @@ export function renderTasksView(
 
     container.querySelector("#tAddSmall")?.addEventListener("click", () => {
       ctx.openTaskEditor({ defaultQueue: { kind: "today" }, defaultImportant: false });
+    });
+
+    container.querySelector("#tJumpCal")?.addEventListener("click", () => {
+      const firstDate = taskCalendarDate(upcomingCalSmall[0].task, tz, todayIso);
+      if (firstDate) {
+        this.jumpToDate(firstDate);
+      }
+      ctx.switchTasksSegment("calendar");
     });
 
     container.querySelectorAll<HTMLButtonElement>("[data-sc]").forEach((btn) => {
@@ -76,33 +151,342 @@ export function renderTasksView(
 
     container.querySelectorAll<HTMLButtonElement>("[data-se]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const tv = list.find((x) => x.task.id === btn.dataset.se);
+        const tv = combined.find((x) => x.task.id === btn.dataset.se);
         if (tv) ctx.openTaskEditor({ task: tv.task });
       });
     });
-    return;
   }
 
-  if (segment === "all") {
-    const todayOpen = [...snap.home_tasks, ...snap.small_tasks];
-    const tomorrowOpen = snap.other_tasks.filter(
-      (tv) => tv.task.status === "open" && tv.task.queue.kind === "tomorrow",
-    );
-    const somedayOpen = snap.other_tasks.filter(
-      (tv) => tv.task.status === "open" && tv.task.queue.kind === "someday",
-    );
+  private jumpToDate(isoDate: string): void {
+    const [y, m] = isoDate.split("-").map(Number);
+    if (y && m) {
+      this.calYear = y;
+      this.calMonth = m;
+    }
+    this.selectedDateIso = isoDate;
+  }
 
+  private renderCalendar(container: HTMLElement, snap: SnapshotResponse, ctx: UiContext): void {
+    const tz = snap.settings.timezone;
+    const todayIso = snap.logical_date;
+    const year = this.calYear!;
+    const month = this.calMonth!;
+    const selIso = this.selectedDateIso!;
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay(); // 0=Sun
+
+    const allTasks: TaskView[] = [...snap.home_tasks, ...snap.small_tasks, ...snap.other_tasks];
+    const tasksByDate = new Map<string, TaskView[]>();
+    const undatedCalendarTasks: TaskView[] = [];
+
+    for (const tv of allTasks) {
+      if (tv.task.status === "dismissed") continue;
+      const iso = taskCalendarDate(tv.task, tz, todayIso);
+      if (iso) {
+        const arr = tasksByDate.get(iso) ?? [];
+        arr.push(tv);
+        tasksByDate.set(iso, arr);
+      } else if (tv.task.status === "open" && tv.task.source.kind === "calendar") {
+        undatedCalendarTasks.push(tv);
+      }
+    }
+
+    for (const arr of tasksByDate.values()) {
+      arr.sort((a, b) => {
+        if (a.task.status !== b.task.status) {
+          return a.task.status === "open" ? -1 : 1;
+        }
+        return taskSortKey(a, tz, todayIso).localeCompare(taskSortKey(b, tz, todayIso));
+      });
+    }
+
+    const enabledRepeatings = snap.repeatings.filter((r) => r.enabled);
+    let cells = "";
+    for (let i = 0; i < firstWeekday; i++) {
+      cells += `<div class="cal-cell is-blank"></div>`;
+    }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const dayTasks = tasksByDate.get(iso) ?? [];
+      const hasMarker = snap.calendar_markers.some((m) => markerMatchesDate(m, iso, tz));
+      const hasFutureRep =
+        iso > todayIso && enabledRepeatings.some((r) => repeatingMatchesDate(r, iso));
+
+      const openTasks = dayTasks.filter((tv) => tv.task.status === "open");
+      const dots: string[] = [];
+      if (openTasks.some((tv) => tv.task.is_important)) {
+        dots.push(COLOR_JADE);
+      }
+      if (openTasks.some((tv) => tv.task.source.kind === "calendar")) {
+        dots.push(COLOR_MIST);
+      }
+      if (
+        openTasks.some((tv) => !tv.task.is_important && tv.task.source.kind === "local") ||
+        hasMarker ||
+        hasFutureRep
+      ) {
+        dots.push(COLOR_SAND);
+      }
+      if (dots.length === 0 && dayTasks.length > 0) {
+        dots.push(COLOR_REST);
+      }
+
+      const dotsHtml = dots.length
+        ? `<span class="cal-dots">${dots
+            .slice(0, 3)
+            .map((c) => `<i style="background:${c};"></i>`)
+            .join("")}</span>`
+        : `<span class="cal-dots"></span>`;
+
+      const selClass = iso === selIso ? "is-sel" : "";
+      const todayClass = iso === todayIso ? "is-today" : "";
+      cells += `<button class="cal-cell ${selClass} ${todayClass}" data-cd="${iso}" type="button"><span>${d}</span>${dotsHtml}</button>`;
+    }
+
+    const selTasks = tasksByDate.get(selIso) ?? [];
+    const selOpenCount = selTasks.filter((tv) => tv.task.status === "open").length;
+    const selMarkers = snap.calendar_markers.filter((m) => markerMatchesDate(m, selIso, tz));
+    const selRepeatings: Repeating[] =
+      selIso > todayIso
+        ? enabledRepeatings.filter((r) => repeatingMatchesDate(r, selIso))
+        : [];
+
+    const [todayY, todayM] = todayIso.split("-").map(Number);
+    const showTodayBtn = year !== todayY || month !== todayM || selIso !== todayIso;
+    const calEnabled = Boolean(ctx.store.getState().calendarStatus?.enabled);
+
+    const renderDayTaskRow = (tv: TaskView) => {
+      const t = tv.task;
+      const done = t.status === "completed";
+      const sched = fmtTaskSchedule(t, tz, selIso);
+      const isCal = t.source.kind === "calendar";
+      return `
+        <div class="task-row">
+          <button class="chk ${done ? "is-done" : ""}" data-cal-chk="${esc(t.id)}" data-cal-done="${done ? "1" : "0"}" type="button" data-w="1" aria-label="${done ? "恢复" : "完成"}">${done ? "✓" : ""}</button>
+          <button class="task-body" data-cal-edit="${esc(t.id)}" type="button">
+            <div class="task-name ${done ? "is-done" : ""}">${esc(t.title)}</div>
+            <div class="task-sub">
+              ${sched ? `<span>${esc(sched)}</span>` : ""}
+              ${isCal ? `<span class="badge badge--mist">日历</span>` : ""}
+              <span>${t.is_important ? "主页重点" : "零碎待办"}</span>
+              ${tv.tracked_secs_total > 0 ? `<span class="badge badge--jade">已记 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
+            </div>
+          </button>
+          ${
+            !done
+              ? `<button class="chip-btn" data-cal-go="${esc(t.id)}" type="button" data-w="1" style="height:26px; padding:0 9px;" title="开始计时">▶</button>`
+              : ""
+          }
+        </div>
+      `;
+    };
+
+    container.innerHTML = `
+      <div class="tl-sheet glass" style="gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button class="chip-btn" id="tCalPrev" type="button" style="height:26px; padding:0 9px;">‹</button>
+            <span style="font-size:13.5px; font-weight:600;">${year} 年 ${month} 月</span>
+            <button class="chip-btn" id="tCalNext" type="button" style="height:26px; padding:0 9px;">›</button>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            ${showTodayBtn ? `<button class="chip-btn is-on" id="tCalToday" type="button" style="height:25px; padding:0 9px;">回今天</button>` : ""}
+            ${calEnabled ? `<button class="chip-btn" id="tCalSync" type="button" data-w="1" style="height:25px; padding:0 9px;">同步</button>` : ""}
+          </div>
+        </div>
+        <div class="cal-wk"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+        <div class="cal-days">${cells}</div>
+        <div class="cal-legend">
+          <span><i style="background:${COLOR_JADE};"></i>重点任务</span>
+          <span><i style="background:${COLOR_MIST};"></i>日历同步</span>
+          <span><i style="background:${COLOR_SAND};"></i>零碎 / 节假日 / 重复</span>
+        </div>
+      </div>
+
+      <div class="card-list glass">
+        <div class="set-row">
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0;">
+            <span style="font-weight:600;">${esc(fmtRelativeDayLabel(selIso, todayIso))}</span>
+            <span class="sec-sub">${selOpenCount} 项待办</span>
+            ${selMarkers.map((m) => `<span class="badge badge--sand">${esc(m.title)}</span>`).join("")}
+          </div>
+          <button class="chip-btn is-on" id="tCalAdd" type="button" data-w="1" style="height:26px;">+ 新建</button>
+        </div>
+        ${
+          selTasks.length
+            ? selTasks.map(renderDayTaskRow).join("")
+            : !selRepeatings.length
+              ? `<div class="empty-row">该日暂无安排的任务或日程</div>`
+              : ""
+        }
+        ${selRepeatings
+          .map(
+            (r) => `
+          <div class="task-row">
+            <span class="tile-dot" style="background:${COLOR_SAND}; margin:0 7px;"></span>
+            <button class="task-body" data-cal-rep="${esc(r.id)}" type="button">
+              <div class="task-name">${esc(r.title)}</div>
+              <div class="task-sub">
+                <span class="badge badge--sand">重复规则预计生成</span>
+                <span>${esc(fmtRepeatingRule(r.rule))}</span>
+              </div>
+            </button>
+          </div>
+        `,
+          )
+          .join("")}
+      </div>
+
+      ${
+        undatedCalendarTasks.length
+          ? `
+        <div class="sec-title"><span>未指定日期的日历待办 (${undatedCalendarTasks.length})</span></div>
+        <div class="card-list glass">
+          ${undatedCalendarTasks.map(renderDayTaskRow).join("")}
+        </div>
+      `
+          : ""
+      }
+    `;
+
+    container.querySelector("#tCalPrev")?.addEventListener("click", () => {
+      if (month === 1) {
+        this.calYear = year - 1;
+        this.calMonth = 12;
+      } else {
+        this.calMonth = month - 1;
+      }
+      this.render(container, "calendar", ctx);
+    });
+
+    container.querySelector("#tCalNext")?.addEventListener("click", () => {
+      if (month === 12) {
+        this.calYear = year + 1;
+        this.calMonth = 1;
+      } else {
+        this.calMonth = month + 1;
+      }
+      this.render(container, "calendar", ctx);
+    });
+
+    container.querySelector("#tCalToday")?.addEventListener("click", () => {
+      this.jumpToDate(todayIso);
+      this.render(container, "calendar", ctx);
+    });
+
+    container.querySelector("#tCalSync")?.addEventListener("click", async () => {
+      const res = await ctx.runWrite(() => ctx.store.syncCalendarNow());
+      if (res) {
+        ctx.toast(res.changed ? "日历已同步并更新" : "日历已是最新");
+      }
+    });
+
+    container.querySelectorAll<HTMLButtonElement>("[data-cd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.selectedDateIso = btn.dataset.cd!;
+        this.render(container, "calendar", ctx);
+      });
+    });
+
+    container.querySelector("#tCalAdd")?.addEventListener("click", () => {
+      const tomorrowIso = addDaysIso(todayIso, 1);
+      const defaultQueue =
+        selIso <= todayIso
+          ? ({ kind: "today" } as const)
+          : selIso === tomorrowIso
+            ? ({ kind: "tomorrow" } as const)
+            : ({ kind: "someday" } as const);
+      ctx.openTaskEditor({
+        defaultQueue,
+        defaultImportant: true,
+        defaultDueDate: selIso,
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>("[data-cal-chk]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.calChk!;
+        const isDone = btn.dataset.calDone === "1";
+        if (isDone) {
+          void ctx.reopenTaskWithConflict(id);
+        } else {
+          void ctx.completeTaskWithConflict(id, false);
+        }
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>("[data-cal-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tv = allTasks.find((x) => x.task.id === btn.dataset.calEdit);
+        if (tv) ctx.openTaskEditor({ task: tv.task });
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>("[data-cal-go]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tv = allTasks.find((x) => x.task.id === btn.dataset.calGo);
+        if (!tv) return;
+        if (tv.task.is_important) {
+          void ctx.runWrite(
+            () => ctx.store.switchToTask(tv.task.id),
+            `已切入：${tv.task.title}`,
+          );
+        } else {
+          void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已切入：零碎待办");
+        }
+        ctx.switchTab("home");
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>("[data-cal-rep]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rep = snap.repeatings.find((r) => r.id === btn.dataset.calRep);
+        if (rep) ctx.openRepeatingEditor(rep);
+      });
+    });
+  }
+
+  private renderAllTasks(container: HTMLElement, snap: SnapshotResponse, ctx: UiContext): void {
+    const tz = snap.settings.timezone;
+    const todayIso = snap.logical_date;
+    const todayOpen = [...snap.home_tasks, ...snap.small_tasks];
+
+    // Partition ALL open tasks in `other_tasks` so future calendar tasks (e.g. Dec 28) are always visible!
+    const upcomingScheduled: TaskView[] = [];
+    const tomorrowOpen: TaskView[] = [];
+    const somedayOpen: TaskView[] = [];
     const folderMap = new Map<string, TaskView[]>();
+
     for (const tv of snap.other_tasks) {
-      if (tv.task.status === "open" && tv.task.queue.kind === "folder") {
+      if (tv.task.status !== "open") continue;
+      const calDate = taskCalendarDate(tv.task, tz, todayIso);
+      const isFutureCalendarOrDated =
+        tv.task.source.kind === "calendar" ||
+        (calDate !== null && calDate > addDaysIso(todayIso, 1));
+
+      if (isFutureCalendarOrDated) {
+        upcomingScheduled.push(tv);
+      } else if (tv.task.queue.kind === "tomorrow") {
+        tomorrowOpen.push(tv);
+      } else if (tv.task.queue.kind === "someday") {
+        somedayOpen.push(tv);
+      } else if (tv.task.queue.kind === "folder") {
         const name = tv.task.queue.name;
         const arr = folderMap.get(name) ?? [];
         arr.push(tv);
         folderMap.set(name, arr);
+      } else {
+        upcomingScheduled.push(tv);
       }
     }
 
+    upcomingScheduled.sort((a, b) =>
+      taskSortKey(a, tz, todayIso).localeCompare(taskSortKey(b, tz, todayIso)),
+    );
+
     const finished = snap.other_tasks.filter((tv) => tv.task.status !== "open");
+    const calEnabled = Boolean(ctx.store.getState().calendarStatus?.enabled);
 
     const renderGroup = (title: string, items: TaskView[], showEmpty = false) => {
       if (!items.length && !showEmpty) return "";
@@ -114,7 +498,7 @@ export function renderTasksView(
               ? items
                   .map((tv) => {
                     const t = tv.task;
-                    const sched = fmtTaskSchedule(t, tz);
+                    const sched = fmtTaskSchedule(t, tz, todayIso);
                     return `
                       <div class="task-row">
                         <button class="chk" data-ac="${esc(t.id)}" type="button" data-w="1"></button>
@@ -123,7 +507,7 @@ export function renderTasksView(
                           <div class="task-sub">
                             <span>${t.is_important ? "主页重点" : "零碎待办"}</span>
                             ${sched ? `<span>· ${esc(sched)}</span>` : ""}
-                            ${t.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
+                            ${t.source.kind === "calendar" ? `<span class="badge badge--mist">日历</span>` : ""}
                             ${tv.tracked_secs_total > 0 ? `<span class="badge badge--jade">已记 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
                           </div>
                         </button>
@@ -142,10 +526,14 @@ export function renderTasksView(
       .join("");
 
     container.innerHTML = `
-      <div style="display:flex; justify-content:flex-end;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div>
+          ${calEnabled ? `<button class="btn-glass" id="allSyncCal" type="button" data-w="1" style="padding:7px 12px; font-size:12px;">↻ 同步日历</button>` : ""}
+        </div>
         <button class="btn-fill" id="addT" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建任务</button>
       </div>
       ${renderGroup("今天", todayOpen, true)}
+      ${renderGroup("即将到来 / 日程排期", upcomingScheduled)}
       ${renderGroup("明天", tomorrowOpen, true)}
       ${renderGroup("将来 (SOMEDAY)", somedayOpen)}
       ${folderBlocks}
@@ -157,12 +545,15 @@ export function renderTasksView(
                 .slice(0, 30)
                 .map((tv) => {
                   const t = tv.task;
+                  const sched = fmtTaskSchedule(t, tz, todayIso);
                   return `
                     <div class="task-row">
                       <button class="task-body" data-ae="${esc(t.id)}" type="button">
                         <div class="task-name is-done">${esc(t.title)}</div>
                         <div class="task-sub">
                           <span>${t.status === "dismissed" ? "已忽略" : "已完成"}</span>
+                          ${sched ? `<span>· ${esc(sched)}</span>` : ""}
+                          ${t.source.kind === "calendar" ? `<span class="badge badge--mist">日历</span>` : ""}
                           ${tv.tracked_secs_total > 0 ? `<span>· 累计 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
                         </div>
                       </button>
@@ -177,6 +568,12 @@ export function renderTasksView(
     `;
 
     const allTasks = [...todayOpen, ...snap.other_tasks];
+    container.querySelector("#allSyncCal")?.addEventListener("click", async () => {
+      const res = await ctx.runWrite(() => ctx.store.syncCalendarNow());
+      if (res) {
+        ctx.toast(res.changed ? "日历已同步并更新任务" : "日历已是最新");
+      }
+    });
     container.querySelector("#addT")?.addEventListener("click", () => {
       ctx.openTaskEditor({ defaultQueue: { kind: "today" }, defaultImportant: true });
     });
@@ -196,50 +593,50 @@ export function renderTasksView(
         void ctx.reopenTaskWithConflict(btn.dataset.re!);
       });
     });
-    return;
   }
 
-  // Segment: repeat
-  container.innerHTML = `
-    <div style="display:flex; justify-content:flex-end;">
-      <button class="btn-fill" id="addRep" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建重复任务</button>
-    </div>
-    <div class="card-list glass">
-      ${
-        snap.repeatings.length
-          ? snap.repeatings
-              .map(
-                (r) => `
-            <div class="set-row">
-              <button class="task-body" data-rped="${esc(r.id)}" type="button">
-                <div style="font-size:14px; font-weight:500;">${esc(r.title)}</div>
-                <div class="sec-sub">${esc(fmtRepeatingRule(r.rule))} · ${r.is_important ? "上主页" : "进零碎待办"}</div>
-              </button>
-              <button class="sw ${r.enabled ? "is-on" : ""}" data-rp="${esc(r.id)}" type="button" data-w="1" aria-label="开关"></button>
-            </div>
-          `,
-              )
-              .join("")
-          : `<div class="empty-row">暂无重复任务规则</div>`
-      }
-    </div>
-  `;
+  private renderRepeatings(container: HTMLElement, snap: SnapshotResponse, ctx: UiContext): void {
+    container.innerHTML = `
+      <div style="display:flex; justify-content:flex-end;">
+        <button class="btn-fill" id="addRep" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建重复任务</button>
+      </div>
+      <div class="card-list glass">
+        ${
+          snap.repeatings.length
+            ? snap.repeatings
+                .map(
+                  (r) => `
+              <div class="set-row">
+                <button class="task-body" data-rped="${esc(r.id)}" type="button">
+                  <div style="font-size:14px; font-weight:500;">${esc(r.title)}</div>
+                  <div class="sec-sub">${esc(fmtRepeatingRule(r.rule))} · ${r.is_important ? "上主页" : "进零碎待办"}</div>
+                </button>
+                <button class="sw ${r.enabled ? "is-on" : ""}" data-rp="${esc(r.id)}" type="button" data-w="1" aria-label="开关"></button>
+              </div>
+            `,
+                )
+                .join("")
+            : `<div class="empty-row">暂无重复任务规则</div>`
+        }
+      </div>
+    `;
 
-  container.querySelector("#addRep")?.addEventListener("click", () => ctx.openRepeatingEditor());
-  container.querySelectorAll<HTMLButtonElement>("[data-rped]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const r = snap.repeatings.find((x) => x.id === btn.dataset.rped);
-      if (r) ctx.openRepeatingEditor(r);
+    container.querySelector("#addRep")?.addEventListener("click", () => ctx.openRepeatingEditor());
+    container.querySelectorAll<HTMLButtonElement>("[data-rped]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = snap.repeatings.find((x) => x.id === btn.dataset.rped);
+        if (r) ctx.openRepeatingEditor(r);
+      });
     });
-  });
-  container.querySelectorAll<HTMLButtonElement>("[data-rp]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const r = snap.repeatings.find((x) => x.id === btn.dataset.rp);
-      if (!r) return;
-      void ctx.runWrite(
-        () => ctx.store.updateRepeating(r.id, { enabled: !r.enabled }),
-        r.enabled ? "已停用重复规则" : "已启用重复规则",
-      );
+    container.querySelectorAll<HTMLButtonElement>("[data-rp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = snap.repeatings.find((x) => x.id === btn.dataset.rp);
+        if (!r) return;
+        void ctx.runWrite(
+          () => ctx.store.updateRepeating(r.id, { enabled: !r.enabled }),
+          r.enabled ? "已停用重复规则" : "已启用重复规则",
+        );
+      });
     });
-  });
+  }
 }

@@ -51,9 +51,19 @@ pub fn build_snapshot(conn: &Connection, now_ms: i64) -> Result<SnapshotResponse
 
     for task in all_tasks {
         let view = tasks::build_task_view(conn, task, &day_usage.tasks, &lifetime_tasks);
-        let is_active_today = view.task.status == TaskStatus::Open
-            && (matches!(view.task.source, TaskSource::Calendar { .. })
-                || matches!(view.task.queue, TaskQueue::Today));
+        let is_active_today = if view.task.status != TaskStatus::Open {
+            false
+        } else {
+            match view.task.source {
+                TaskSource::Calendar { .. } => {
+                    // Calendar tasks scheduled strictly in the future (e.g. next week) stay in `other_tasks`
+                    // so Today's Home/SmallTasks stay focused while Calendar & All Tasks display every future date.
+                    let scheduled = task_scheduled_date(&view.task, &tz);
+                    scheduled.is_none_or(|d| d <= logical_day)
+                }
+                TaskSource::Local => matches!(view.task.queue, TaskQueue::Today),
+            }
+        };
         if is_active_today {
             match view.placement {
                 TaskPlacement::Home => home_tasks.push(view),
@@ -86,14 +96,37 @@ pub fn build_snapshot(conn: &Connection, now_ms: i64) -> Result<SnapshotResponse
     })
 }
 
+fn task_scheduled_date(
+    task: &inpace_core::model::Task,
+    tz: &jiff::tz::TimeZone,
+) -> Option<jiff::civil::Date> {
+    if let Some(start_ms) = task.start_at_ms
+        && let Ok(d) = time::civil_date(start_ms, tz)
+    {
+        return Some(d);
+    }
+    if let Some(due_ms) = task.due_at_ms
+        && let Ok(d) = time::civil_date(due_ms, tz)
+    {
+        return Some(d);
+    }
+    if let Some(due_date) = &task.due_date
+        && let Ok(d) = time::parse_date(due_date)
+    {
+        return Some(d);
+    }
+    None
+}
+
 pub fn build_timeline(
     conn: &Connection,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
+    all: bool,
     now_ms: i64,
 ) -> Result<TimelineResponse> {
     let state_version = db::read_state_version(conn)?;
-    let (from, to) = resolve_range(conn, from_ms, to_ms, now_ms)?;
+    let (from, to) = resolve_range(conn, from_ms, to_ms, all, now_ms)?;
     let spans = intervals::spans_in_range(conn, from, to, now_ms)?;
     Ok(TimelineResponse {
         state_version,
@@ -108,10 +141,11 @@ pub fn build_stats(
     conn: &Connection,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
+    all: bool,
     now_ms: i64,
 ) -> Result<StatsResponse> {
     let state_version = db::read_state_version(conn)?;
-    let (from, to) = resolve_range(conn, from_ms, to_ms, now_ms)?;
+    let (from, to) = resolve_range(conn, from_ms, to_ms, all, now_ms)?;
     let spans = intervals::spans_in_range(conn, from, to, now_ms)?;
     let usage = rules::aggregate_usage(&spans, from, to);
 
@@ -190,8 +224,21 @@ fn resolve_range(
     conn: &Connection,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
+    all: bool,
     now_ms: i64,
 ) -> Result<(i64, i64)> {
+    if all {
+        if from_ms.is_some() || to_ms.is_some() {
+            return Err(crate::error::Error::invalid(
+                "all=true cannot be combined with from_ms or to_ms",
+            ));
+        }
+        let earliest = intervals::earliest_time_ms(conn)?;
+        let from = earliest.unwrap_or_else(|| now_ms.saturating_sub(1));
+        let to = now_ms.max(from.saturating_add(1));
+        return Ok((from, to));
+    }
+
     match (from_ms, to_ms) {
         (Some(from), Some(to)) => {
             if to <= from {

@@ -646,6 +646,7 @@ async fn update_interval_note(
 struct RangeQuery {
     from_ms: Option<i64>,
     to_ms: Option<i64>,
+    all: Option<bool>,
 }
 
 async fn get_timeline(
@@ -653,11 +654,12 @@ async fn get_timeline(
     RawQuery(raw): RawQuery,
 ) -> Result<impl IntoResponse> {
     let q: RangeQuery = parse_query(raw)?;
+    let all = q.all.unwrap_or(false);
     let resp = state
         .db
         .run(move |d| {
             let now = db::now_ms();
-            d.read(|conn| snapshot::build_timeline(conn, q.from_ms, q.to_ms, now))
+            d.read(|conn| snapshot::build_timeline(conn, q.from_ms, q.to_ms, all, now))
         })
         .await?;
     Ok(Json(resp))
@@ -668,11 +670,12 @@ async fn get_stats(
     RawQuery(raw): RawQuery,
 ) -> Result<impl IntoResponse> {
     let q: RangeQuery = parse_query(raw)?;
+    let all = q.all.unwrap_or(false);
     let resp = state
         .db
         .run(move |d| {
             let now = db::now_ms();
-            d.read(|conn| snapshot::build_stats(conn, q.from_ms, q.to_ms, now))
+            d.read(|conn| snapshot::build_stats(conn, q.from_ms, q.to_ms, all, now))
         })
         .await?;
     Ok(Json(resp))
@@ -1016,7 +1019,7 @@ async fn calendar_status(State(state): State<AppState>) -> Result<impl IntoRespo
 }
 
 async fn calendar_sync_now(State(state): State<AppState>) -> Result<impl IntoResponse> {
-    let changed = state.calendar.sync_once(&state.db).await?;
+    let changed = state.calendar.sync_once_with_options(&state.db, true).await?;
     let status = state.calendar.status(&state.db)?;
     Ok(Json(json!({ "changed": changed, "status": status })))
 }

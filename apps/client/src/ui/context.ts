@@ -11,32 +11,46 @@ import type {
 import { esc, fmtTaskSchedule } from "./format";
 
 export type MainTab = "home" | "tasks" | "records" | "more";
-export type TasksSegment = "small" | "all" | "repeat";
-export type RecordsMode = "list" | "calendar" | "today" | "7d" | "30d";
+export type TasksSegment = "small" | "calendar" | "all" | "repeat";
+export type RecordsMode = "list" | "today" | "7d" | "30d" | "custom";
 export type MoreSegment = "tools" | "goals" | "settings";
+
+export interface PickerOption {
+  value: string;
+  label: string;
+  sub?: string;
+}
 
 export interface UiContext {
   store: InpaceStore;
   toast: (msg: string) => void;
   openSheet: (title: string, html: string, onMount?: (body: HTMLElement) => void) => void;
   closeSheet: () => void;
+  openPicker: (
+    title: string,
+    options: PickerOption[],
+    selectedValue: string,
+    onSelect: (value: string) => void,
+  ) => void;
   canWrite: () => boolean;
   runWrite: <T>(action: () => Promise<T>, successToast?: string) => Promise<T | null>;
   completeTaskWithConflict: (taskId: string, switchToFreeTimeIfActive?: boolean) => Promise<void>;
   reopenTaskWithConflict: (taskId: string) => Promise<void>;
   switchTab: (tab: MainTab) => void;
+  switchTasksSegment: (segment: TasksSegment) => void;
   openConnectionSetup: (reason?: string) => void;
   openGoalEditor: (goal?: Goal) => void;
   openTaskEditor: (opts?: {
     task?: Task;
     defaultQueue?: TaskQueue;
     defaultImportant?: boolean;
+    defaultDueDate?: string | null;
   }) => void;
   openChecklistDetail: (checklistId: string) => void;
   openRepeatingEditor: (repeating?: Repeating) => void;
   openNoteEditor: (note?: Note) => void;
   openShortcutEditor: (shortcut?: Shortcut) => void;
-  refreshRecordsView: (opts?: { scrollToDate?: string | false }) => void;
+  refreshRecordsView: (opts?: { scrollToDate?: string | false; forceFetch?: boolean }) => void;
 }
 
 export function formatErrorToast(err: unknown): string {

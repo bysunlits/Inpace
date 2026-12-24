@@ -179,11 +179,21 @@ impl AumnCalClient {
     /// Executes an incremental pull via `GET /v1/sync?updated_since_ms=<cursor>` and applies
     /// changes atomically to SQLite.
     pub async fn sync_once(&self, db: &Db) -> Result<bool> {
+        self.sync_once_with_options(db, false).await
+    }
+
+    /// Pulls changes from `aumn-cal`. When `full` is true, requests from `updated_since_ms=0`
+    /// to idempotently reconcile every remote event and todo without losing cursor progress.
+    pub async fn sync_once_with_options(&self, db: &Db, full: bool) -> Result<bool> {
         if !self.config.enabled {
             return Ok(false);
         }
-        let cursor_ms = db.run(|d| d.read(settings::get_aumn_cal_cursor)).await?;
-        let url = format!("{}/v1/sync?updated_since_ms={cursor_ms}", self.base_url());
+        let stored_cursor_ms = db.run(|d| d.read(settings::get_aumn_cal_cursor)).await?;
+        let request_since_ms = if full { 0 } else { stored_cursor_ms };
+        let url = format!(
+            "{}/v1/sync?updated_since_ms={request_since_ms}",
+            self.base_url()
+        );
         let auth = self.auth_header()?;
 
         let resp = self
@@ -214,7 +224,7 @@ impl AumnCalClient {
         let (_, ts, changed, _) = db
             .run(move |d| {
                 d.write_if_changed("calendar_sync", |tx, now_ms| {
-                    let changed = apply_changes_tx(tx, &changes, cursor_ms, now_ms)?;
+                    let changed = apply_changes_tx(tx, &changes, stored_cursor_ms, now_ms)?;
                     Ok((changed, ()))
                 })
             })
@@ -678,12 +688,37 @@ pub(crate) fn apply_changes_tx(
     Ok(any_changed)
 }
 
+fn sanitize_remote_title(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sanitize_remote_date(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    inpace_core::time::parse_date(s).ok().map(|d| d.to_string())
+}
+
 fn apply_event_tx(
     tx: &rusqlite::Transaction<'_>,
     event: &AumnCalEvent,
     importance_threshold: u8,
     now_ms: i64,
 ) -> Result<bool> {
+    let title = sanitize_remote_title(&event.title, "(无标题日程)");
+    let start_date = sanitize_remote_date(event.start_date.as_deref());
+    let end_date = sanitize_remote_date(event.end_date.as_deref());
+    let end_at_ms = match (event.start_at_ms, event.end_at_ms) {
+        (Some(start), Some(end)) if end < start => Some(start),
+        (_, end) => end,
+    };
+
     if event.source == AUMN_CAL_READONLY_SOURCE {
         // Read-only mirrored calendars (e.g. holidays) are display markers only, never executable tasks.
         if event.status == "confirmed" {
@@ -693,11 +728,11 @@ fn apply_event_tx(
                     id: CalendarMarkerId::new(),
                     provider: PROVIDER_AUMN_CAL.to_owned(),
                     remote_id: event.id.clone(),
-                    title: event.title.clone(),
+                    title,
                     start_at_ms: event.start_at_ms,
-                    end_at_ms: event.end_at_ms,
-                    start_date: event.start_date.clone(),
-                    end_date: event.end_date.clone(),
+                    end_at_ms,
+                    start_date,
+                    end_date,
                     all_day: event.all_day,
                     category: event.category.clone(),
                     updated_at_ms: now_ms,
@@ -720,11 +755,11 @@ fn apply_event_tx(
                     remote_priority: Some(event.priority),
                     remote_category: Some(event.category.clone()),
                     remote_list_slug: None,
-                    title: event.title.clone(),
+                    title,
                     notes: event.description.clone(),
                     start_at_ms: event.start_at_ms,
-                    end_at_ms: event.end_at_ms,
-                    due_date: event.start_date.clone(),
+                    end_at_ms,
+                    due_date: start_date,
                     due_at_ms: None,
                     all_day: event.all_day,
                     status: TaskStatus::Open,
@@ -754,6 +789,9 @@ fn apply_todo_tx(
     importance_threshold: u8,
     now_ms: i64,
 ) -> Result<bool> {
+    let title = sanitize_remote_title(&todo.title, "(无标题待办)");
+    let due_date = sanitize_remote_date(todo.due_date.as_deref());
+
     match todo.status.as_str() {
         "todo" | "done" => {
             let status = if todo.status == "done" {
@@ -771,13 +809,13 @@ fn apply_todo_tx(
                     remote_priority: Some(todo.priority),
                     remote_category: None,
                     remote_list_slug: Some(todo.list_slug.clone()),
-                    title: todo.title.clone(),
+                    title,
                     notes: todo.notes.clone(),
                     start_at_ms: None,
                     end_at_ms: None,
-                    due_date: todo.due_date.clone(),
+                    due_date: due_date.clone(),
                     due_at_ms: todo.due_at_ms,
-                    all_day: todo.due_date.is_some() && todo.due_at_ms.is_none(),
+                    all_day: due_date.is_some() && todo.due_at_ms.is_none(),
                     status,
                     completed_at_ms: todo.completed_at_ms,
                 },

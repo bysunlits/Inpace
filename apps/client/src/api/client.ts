@@ -157,6 +157,8 @@ export class InpaceApiClient {
     }
 
     const url = `${this.baseUrl}${path}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20_000);
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
@@ -164,11 +166,18 @@ export class InpaceApiClient {
         headers: this.buildHeaders(body !== undefined),
         body: body !== undefined ? JSON.stringify(body) : undefined,
         credentials: "include",
+        signal: controller.signal,
       });
     } catch (err) {
-      throw new OfflineError(
-        `网络请求失败 (${method} ${path}): ${err instanceof Error ? err.message : String(err)}`,
-      );
+      const reason =
+        err instanceof Error && err.name === "AbortError"
+          ? "请求超时"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      throw new OfflineError(`网络请求失败 (${method} ${path}): ${reason}`);
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     if (response.ok) {
@@ -236,9 +245,17 @@ export class InpaceApiClient {
     return this.request("GET", `/v1/timeline${q}`);
   }
 
+  getTimelineAll(): Promise<TimelineResponse> {
+    return this.request("GET", "/v1/timeline?all=true");
+  }
+
   getStats(fromMs?: number, toMs?: number): Promise<StatsResponse> {
     const q = fromMs !== undefined && toMs !== undefined ? `?from_ms=${fromMs}&to_ms=${toMs}` : "";
     return this.request("GET", `/v1/stats${q}`);
+  }
+
+  getStatsAll(): Promise<StatsResponse> {
+    return this.request("GET", "/v1/stats?all=true");
   }
 
   // --- Goals ---

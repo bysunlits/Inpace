@@ -48,6 +48,7 @@ export type StoreConnectionStatus = "idle" | "connecting" | "online" | "offline"
 export interface InpaceStoreState {
   status: StoreConnectionStatus;
   streamState: StreamConnectionState;
+  autoReconnecting: boolean;
   snapshot: SnapshotResponse | null;
   calendarStatus: CalendarSyncStatus | null;
   clockOffsetMs: number;
@@ -61,6 +62,7 @@ export type StoreListener = (state: InpaceStoreState) => void;
  * Authoritative thin-client state store.
  * - Server is the single source of truth; writes immediately fail when offline.
  * - Subscribes to `/v1/stream` SSE and refreshes snapshot whenever `state_version` advances.
+ * - Automatically reconnects with exponential backoff after initial failures, network drops, or Android Doze.
  * - Compensates device clock skew so timer display renders locally without 1Hz HTTP polling.
  * - Syncs Android Tauri countdown/break notifications and Screen WakeLock when active interval changes.
  */
@@ -68,14 +70,24 @@ export class InpaceStore {
   readonly api: InpaceApiClient;
   private readonly notifications: NotificationBridge;
   private readonly fetchImpl?: typeof fetch;
+  private readonly heartbeatTimeoutMs?: number;
+  private readonly initialReconnectMs: number;
   private stream: InpaceEventStream | null = null;
   private listeners = new Set<StoreListener>();
   private refreshInFlight: Promise<SnapshotResponse> | null = null;
   private wakeLock: WakeLockSentinel | null = null;
 
+  private wantConnected = false;
+  private wasDisconnected = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectDelayMs: number;
+  private lastSnapshotAtMs = 0;
+  private lastResumeAtMs = 0;
+
   private state: InpaceStoreState = {
     status: "idle",
     streamState: "disconnected",
+    autoReconnecting: false,
     snapshot: null,
     calendarStatus: null,
     clockOffsetMs: 0,
@@ -85,11 +97,19 @@ export class InpaceStore {
 
   constructor(
     api: InpaceApiClient,
-    options: { notifications?: NotificationBridge; fetchImpl?: typeof fetch } = {},
+    options: {
+      notifications?: NotificationBridge;
+      fetchImpl?: typeof fetch;
+      heartbeatTimeoutMs?: number;
+      initialReconnectMs?: number;
+    } = {},
   ) {
     this.api = api;
     this.notifications = options.notifications ?? new NoopNotificationBridge();
     this.fetchImpl = options.fetchImpl;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs;
+    this.initialReconnectMs = options.initialReconnectMs ?? 1500;
+    this.reconnectDelayMs = this.initialReconnectMs;
   }
 
   getState(): InpaceStoreState {
@@ -124,32 +144,154 @@ export class InpaceStore {
   }
 
   async connect(): Promise<SnapshotResponse> {
-    this.disconnect();
-    this.update({ status: "connecting", lastError: null });
-    const snapshot = await this.refreshSnapshot();
-    void this.refreshCalendarStatus().catch(() => {});
+    this.stopTransportOnly();
+    this.wantConnected = true;
+    this.wasDisconnected = false;
+    this.reconnectDelayMs = this.initialReconnectMs;
+    this.update({ status: "connecting", autoReconnecting: false, lastError: null });
 
-    this.stream = new InpaceEventStream(
-      {
-        baseUrl: this.api.getBaseUrl(),
-        token: this.api.getToken(),
-        sinceVersion: snapshot.state_version,
-        fetchImpl: this.fetchImpl,
-      },
-      {
-        onEvent: (ev) => this.handleStreamEvent(ev),
-        onStateChange: (streamState, err) => this.handleStreamState(streamState, err),
-      },
-    );
-    this.stream.start();
-    return snapshot;
+    try {
+      const snapshot = await this.refreshSnapshot();
+      this.startStream(snapshot.state_version);
+      void this.refreshCalendarStatus().catch(() => {});
+      return snapshot;
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        this.wantConnected = false;
+        this.clearReconnectTimer();
+        this.update({ status: "unauthorized", autoReconnecting: false });
+      } else if (this.wantConnected) {
+        this.wasDisconnected = true;
+        this.scheduleBackgroundReconnect();
+      }
+      throw err;
+    }
   }
 
   disconnect(): void {
-    this.stream?.stop();
-    this.stream = null;
+    this.wantConnected = false;
+    this.wasDisconnected = false;
+    this.stopTransportOnly();
     void this.releaseWakeLock();
-    this.update({ status: "idle", streamState: "disconnected" });
+    this.update({ status: "idle", streamState: "disconnected", autoReconnecting: false });
+  }
+
+  /**
+   * Invoked on browser `online`, Android foreground `visibilitychange`, `focus`, `pageshow`,
+   * or user-triggered manual reconnect. Cancels pending backoff timers and heals stale SSE sockets.
+   */
+  handleResume(force = false): void {
+    if (!this.wantConnected || this.state.status === "unauthorized") {
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - this.lastResumeAtMs < 1500) {
+      return;
+    }
+    this.lastResumeAtMs = now;
+
+    if (!this.stream) {
+      this.clearReconnectTimer();
+      this.reconnectDelayMs = this.initialReconnectMs;
+      void this.attemptBackgroundConnect();
+      return;
+    }
+
+    const needsReconnect =
+      force ||
+      this.state.status !== "online" ||
+      this.state.streamState !== "connected" ||
+      this.stream.isStale(25_000);
+
+    if (needsReconnect) {
+      this.wasDisconnected = true;
+      this.update({ status: "connecting", autoReconnecting: true });
+      this.stream.reconnectNow();
+      void this.refreshSnapshot()
+        .then(() => this.refreshCalendarStatus().catch(() => {}))
+        .catch(() => {});
+    } else if (now - this.lastSnapshotAtMs > 10_000) {
+      void this.refreshSnapshot().catch(() => {});
+    }
+  }
+
+  private stopTransportOnly(): void {
+    this.clearReconnectTimer();
+    if (this.stream) {
+      const old = this.stream;
+      this.stream = null;
+      old.stop();
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private startStream(sinceVersion: number): void {
+    this.clearReconnectTimer();
+    this.stream?.stop();
+    const stream = new InpaceEventStream(
+      {
+        baseUrl: this.api.getBaseUrl(),
+        token: this.api.getToken(),
+        sinceVersion,
+        fetchImpl: this.fetchImpl,
+        heartbeatTimeoutMs: this.heartbeatTimeoutMs,
+      },
+      {
+        onEvent: (ev) => this.handleStreamEvent(ev),
+        onStateChange: (streamState, err) => this.handleStreamState(stream, streamState, err),
+      },
+    );
+    this.stream = stream;
+    stream.start();
+  }
+
+  private scheduleBackgroundReconnect(): void {
+    if (!this.wantConnected || this.reconnectTimer !== null) {
+      return;
+    }
+    this.update({ autoReconnecting: true });
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(Math.round(this.reconnectDelayMs * 1.8), 30_000);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.attemptBackgroundConnect();
+    }, delay);
+  }
+
+  private async attemptBackgroundConnect(): Promise<void> {
+    if (!this.wantConnected || this.stream) {
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this.update({ status: "offline", autoReconnecting: true });
+      this.scheduleBackgroundReconnect();
+      return;
+    }
+    this.update({ status: "connecting", autoReconnecting: true });
+    try {
+      const snapshot = await this.refreshSnapshot();
+      if (!this.wantConnected) {
+        return;
+      }
+      this.reconnectDelayMs = this.initialReconnectMs;
+      this.wasDisconnected = false;
+      this.startStream(snapshot.state_version);
+      void this.refreshCalendarStatus().catch(() => {});
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        this.wantConnected = false;
+        this.clearReconnectTimer();
+        this.update({ status: "unauthorized", autoReconnecting: false });
+      } else if (this.wantConnected) {
+        this.scheduleBackgroundReconnect();
+      }
+    }
   }
 
   async refreshSnapshot(): Promise<SnapshotResponse> {
@@ -160,9 +302,11 @@ export class InpaceStore {
       try {
         const snapshot = await this.api.getSnapshot();
         const clockOffsetMs = computeClockOffsetMs(snapshot.server_now_ms);
+        this.lastSnapshotAtMs = Date.now();
         this.stream?.updateLastVersion(snapshot.state_version);
         this.update({
           status: "online",
+          autoReconnecting: false,
           snapshot,
           clockOffsetMs,
           lastError: null,
@@ -512,6 +656,13 @@ export class InpaceStore {
       if (err instanceof ConflictError) {
         // Server refreshed latest remote state on 409 Conflict; re-pull snapshot immediately.
         void this.refreshSnapshot().catch(() => {});
+      } else if (err instanceof OfflineError && this.wantConnected) {
+        this.wasDisconnected = true;
+        if (!this.stream) {
+          this.scheduleBackgroundReconnect();
+        } else if (this.state.streamState !== "connected" || this.stream.isStale(15_000)) {
+          this.stream.reconnectNow();
+        }
       }
       throw err;
     }
@@ -531,27 +682,56 @@ export class InpaceStore {
         server_now_ms: ev.server_now_ms,
         active: ev.active,
       };
-      this.update({ snapshot: patched, clockOffsetMs, status: "online" });
+      this.update({ snapshot: patched, clockOffsetMs, status: "online", autoReconnecting: false });
       void this.notifications.syncActiveTimer(ev.active, clockOffsetMs, patched);
       void this.syncWakeLock(patched);
     }
     void this.refreshSnapshot().catch(() => {});
   }
 
-  private handleStreamState(streamState: StreamConnectionState, err?: string): void {
+  private handleStreamState(
+    source: InpaceEventStream,
+    streamState: StreamConnectionState,
+    err?: string,
+  ): void {
+    // Ignore late callbacks from previously stopped SSE instances.
+    if (this.stream !== source) {
+      return;
+    }
     if (streamState === "connected") {
-      this.update({ streamState, status: "online", lastError: null });
+      this.clearReconnectTimer();
+      this.reconnectDelayMs = this.initialReconnectMs;
+      const shouldResync =
+        this.wasDisconnected ||
+        !this.state.snapshot ||
+        Date.now() - this.lastSnapshotAtMs > 5_000;
+      this.wasDisconnected = false;
+      this.update({ streamState, status: "online", autoReconnecting: false, lastError: null });
+      if (shouldResync) {
+        void this.refreshSnapshot().catch(() => {});
+        void this.refreshCalendarStatus().catch(() => {});
+      }
     } else if (streamState === "unauthorized") {
-      this.update({ streamState, status: "unauthorized", lastError: err ?? "鉴权失效" });
+      this.wantConnected = false;
+      this.clearReconnectTimer();
+      this.update({
+        streamState,
+        status: "unauthorized",
+        autoReconnecting: false,
+        lastError: err ?? "鉴权失效",
+      });
     } else if (streamState === "connecting") {
       this.update({
         streamState,
-        status: this.state.snapshot ? this.state.status : "connecting",
+        status: this.state.snapshot ? (this.wasDisconnected ? "connecting" : this.state.status) : "connecting",
+        autoReconnecting: this.wasDisconnected,
       });
     } else {
+      this.wasDisconnected = true;
       this.update({
         streamState,
-        status: "offline",
+        status: this.wantConnected ? "offline" : "idle",
+        autoReconnecting: this.wantConnected,
         lastError: err ?? "连接已断开",
       });
     }
@@ -559,9 +739,15 @@ export class InpaceStore {
 
   private recordError(err: unknown): void {
     if (err instanceof UnauthorizedError) {
-      this.update({ status: "unauthorized", lastError: err.message });
+      this.wantConnected = false;
+      this.clearReconnectTimer();
+      this.update({ status: "unauthorized", autoReconnecting: false, lastError: err.message });
     } else if (err instanceof OfflineError) {
-      this.update({ status: "offline", lastError: err.message });
+      this.update({
+        status: "offline",
+        autoReconnecting: this.wantConnected,
+        lastError: err.message,
+      });
     } else if (err instanceof ConflictError) {
       this.update({ lastConflictMessage: err.message, lastError: err.message });
     } else if (err instanceof Error) {

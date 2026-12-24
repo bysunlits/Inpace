@@ -546,6 +546,20 @@ async fn start_mock_aumn_cal(shared: Arc<Mutex<MockAumnCalState>>) -> String {
                             "completed_at_ms": null,
                             "version": 1,
                             "updated_at_ms": 1_798_000_000_000i64
+                        },
+                        {
+                            "id": "todo-future-28",
+                            "source": "google_tasks",
+                            "title": "Year-end retro",
+                            "notes": "Prepare slides",
+                            "list_slug": "inbox",
+                            "due_date": "2099-12-28",
+                            "due_at_ms": null,
+                            "priority": 3,
+                            "status": "todo",
+                            "completed_at_ms": null,
+                            "version": 1,
+                            "updated_at_ms": 1_798_000_000_000i64
                         }
                     ]
                 }))
@@ -661,8 +675,9 @@ async fn aumn_cal_sync_filtering_routing_and_conflict_writeback() {
     // 2. Inspect snapshot:
     //    - Public Holiday (`google_readonly`) -> in `calendar_markers`, NOT in tasks!
     //    - Tentative proposals -> filtered out completely!
-    //    - `Design Review` (priority=3) -> `home_tasks`!
-    //    - `Buy groceries` (priority=2) -> `small_tasks`!
+    //    - `Design Review` (priority=3, due <= today) -> `home_tasks`!
+    //    - `Buy groceries` (priority=2, due <= today) -> `small_tasks`!
+    //    - `Year-end retro` (priority=3, future due_date 2099-12-28) -> `other_tasks` (visible in Calendar & All Tasks)!
     let (_, snap_val) = send_json(&app, "GET", "/v1/snapshot", None, None).await;
     let snap: SnapshotResponse = serde_json::from_value(snap_val).unwrap();
     assert_eq!(snap.calendar_markers.len(), 1);
@@ -671,6 +686,11 @@ async fn aumn_cal_sync_filtering_routing_and_conflict_writeback() {
     assert_eq!(snap.home_tasks[0].task.title, "Design Review");
     assert_eq!(snap.small_tasks.len(), 1);
     assert_eq!(snap.small_tasks[0].task.title, "Buy groceries");
+    assert!(
+        snap.other_tasks
+            .iter()
+            .any(|t| t.task.title == "Year-end retro" && t.task.due_date.as_deref() == Some("2099-12-28"))
+    );
     let todo_task_id = snap.small_tasks[0].task.id.clone();
 
     // 3. Lower calendar_importance_threshold from 3 to 2 -> `Buy groceries` moves to `home_tasks`!
@@ -783,6 +803,25 @@ async fn sse_stream_emits_live_events_and_backup_exports_json() {
     let ev = rx.recv().await.unwrap();
     assert_eq!(ev.reason, "interval_switch");
     assert_eq!(ev.active.interval.target, IntervalTarget::SmallTasks);
+
+    // Verify all-time stats and timeline endpoints (`?all=true`) and parameter conflict rejection.
+    let (st, all_stats) = send_json(&app, "GET", "/v1/stats?all=true", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(all_stats["to_ms"].as_i64().unwrap() > all_stats["from_ms"].as_i64().unwrap());
+    assert!(
+        all_stats["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["target_kind"] == json!("small_tasks"))
+    );
+
+    let (st, all_tl) = send_json(&app, "GET", "/v1/timeline?all=true", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(all_tl["spans"].as_array().unwrap().len() >= 2);
+
+    let (st, _) = send_json(&app, "GET", "/v1/stats?all=true&from_ms=1&to_ms=2", None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Verify JSON backup endpoint & file backup with retention.
     let (st, backup) = send_json(&app, "GET", "/v1/admin/backup", None, None).await;

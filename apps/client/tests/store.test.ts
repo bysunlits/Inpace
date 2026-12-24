@@ -134,4 +134,171 @@ describe("online-only InpaceApiClient and InpaceStore", () => {
     expect(syncSpy).toHaveBeenCalledTimes(1);
     expect(store.getProjectedActiveTimer()?.phase).toBe("stopwatch");
   });
+
+  it("auto-reconnects in background after initial offline failure", async () => {
+    let snapshotAttempts = 0;
+    const snap = mockSnapshot(7);
+
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1/snapshot")) {
+        snapshotAttempts += 1;
+        if (snapshotAttempts === 1) {
+          throw new Error("ECONNREFUSED");
+        }
+        return new Response(JSON.stringify(snap), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/calendar/status")) {
+        return new Response(
+          JSON.stringify({
+            enabled: false,
+            provider: "aumn_cal",
+            cursor_ms: 0,
+            connected: false,
+            last_sync_ms: null,
+            last_error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/stream")) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+            init?.signal?.addEventListener("abort", () => {
+              try {
+                controller.close();
+              } catch {
+                // ignore
+              }
+            });
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const api = new InpaceApiClient({
+      baseUrl: "https://inpace.example.com",
+      token: "tok",
+      fetchImpl,
+      isOnline: () => true,
+    });
+    const store = new InpaceStore(api, {
+      fetchImpl,
+      initialReconnectMs: 40,
+      heartbeatTimeoutMs: 5000,
+    });
+
+    await expect(store.connect()).rejects.toBeInstanceOf(OfflineError);
+    expect(store.getState().status).toBe("offline");
+    expect(store.getState().autoReconnecting).toBe(true);
+
+    // Wait for automatic retry to succeed and establish SSE stream.
+    await new Promise((r) => setTimeout(r, 140));
+    expect(snapshotAttempts).toBeGreaterThanOrEqual(2);
+    expect(store.getState().status).toBe("online");
+    expect(store.getState().streamState).toBe("connected");
+    expect(store.getState().snapshot?.state_version).toBe(7);
+
+    store.disconnect();
+  });
+
+  it("detects stalled zombie SSE socket via heartbeat timeout and reconnects with resync", async () => {
+    let streamOpens = 0;
+    let snapshotCalls = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1/snapshot")) {
+        snapshotCalls += 1;
+        return new Response(JSON.stringify(mockSnapshot(snapshotCalls)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/calendar/status")) {
+        return new Response(
+          JSON.stringify({
+            enabled: false,
+            provider: "aumn_cal",
+            cursor_ms: 0,
+            connected: false,
+            last_sync_ms: null,
+            last_error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/stream")) {
+        streamOpens += 1;
+        const currentOpen = streamOpens;
+        let kaTimer: ReturnType<typeof setInterval> | null = null;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+            // Second connection behaves like a healthy server sending keepalive comments.
+            if (currentOpen >= 2) {
+              kaTimer = setInterval(() => {
+                try {
+                  controller.enqueue(new TextEncoder().encode(": keepalive\n\n"));
+                } catch {
+                  if (kaTimer) clearInterval(kaTimer);
+                }
+              }, 25);
+            }
+            init?.signal?.addEventListener("abort", () => {
+              if (kaTimer) clearInterval(kaTimer);
+              try {
+                controller.error(new Error("aborted"));
+              } catch {
+                // ignore
+              }
+            });
+          },
+          cancel() {
+            if (kaTimer) clearInterval(kaTimer);
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const api = new InpaceApiClient({
+      baseUrl: "https://inpace.example.com",
+      fetchImpl,
+      isOnline: () => true,
+    });
+    const store = new InpaceStore(api, {
+      fetchImpl,
+      heartbeatTimeoutMs: 60,
+      initialReconnectMs: 30,
+    });
+
+    await store.connect();
+    expect(streamOpens).toBe(1);
+
+    // Wait > heartbeatTimeoutMs so watchdog aborts silent socket, then force resume to verify instant reconnect.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(store.getState().status).toBe("offline");
+    store.handleResume(true);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(streamOpens).toBeGreaterThanOrEqual(2);
+    expect(snapshotCalls).toBeGreaterThanOrEqual(2);
+    expect(store.getState().status).toBe("online");
+    expect(store.getState().streamState).toBe("connected");
+
+    store.disconnect();
+  });
 });

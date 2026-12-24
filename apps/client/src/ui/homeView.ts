@@ -221,7 +221,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         .map((tv) => {
           const t = tv.task;
           const isNow = active.target.kind === "task" && active.target.task_id === t.id;
-          const sched = fmtTaskSchedule(t, tz);
+          const sched = fmtTaskSchedule(t, tz, snap.logical_date);
           const sc = t.shortcut_id ? snap.shortcuts.find((s) => s.id === t.shortcut_id) : null;
           return `
             <div class="task-row ${isNow ? "is-now" : ""}">

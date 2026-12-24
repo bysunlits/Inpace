@@ -1,7 +1,9 @@
 import { formatDuration } from "../timer/clock";
 import type {
+  CalendarMarker,
   IntervalTarget,
   PausedTarget,
+  Repeating,
   RepeatingRule,
   SnapshotResponse,
   Task,
@@ -106,9 +108,32 @@ export function fmtRelativeDayLabel(isoDate: string, todayIso: string): string {
   if (parts.length !== 3) return isoDate;
   const [, m, d] = parts;
   if (isoDate === todayIso) return `${m}月${d}日 · 今天`;
+  if (isoDate === addDaysIso(todayIso, 1)) return `${m}月${d}日 · 明天`;
+  if (isoDate === addDaysIso(todayIso, 2)) return `${m}月${d}日 · 后天`;
   if (isoDate === addDaysIso(todayIso, -1)) return `${m}月${d}日 · 昨天`;
   if (isoDate === addDaysIso(todayIso, -2)) return `${m}月${d}日 · 前天`;
   return fmtLogicalDateCn(isoDate);
+}
+
+/**
+ * Computes the civil date string (`YYYY-MM-DD`) of a Unix ms timestamp in `timeZone`.
+ */
+export function civilDateOfMs(tsMs: number, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      timeZone,
+    }).formatToParts(new Date(tsMs));
+    const y = parts.find((p) => p.type === "year")?.value ?? "1970";
+    const m = parts.find((p) => p.type === "month")?.value ?? "01";
+    const d = parts.find((p) => p.type === "day")?.value ?? "01";
+    return `${y}-${m}-${d}`;
+  } catch {
+    const d = new Date(tsMs);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
 }
 
 /**
@@ -120,34 +145,168 @@ export function logicalDateOfMs(
   timeZone: string,
   dayStartOffsetSecs: number,
 ): string {
-  const shiftedMs = tsMs - dayStartOffsetSecs * 1000;
+  return civilDateOfMs(tsMs - dayStartOffsetSecs * 1000, timeZone);
+}
+
+/**
+ * Converts a civil wall-clock date (`YYYY-MM-DD`) + `offsetSecs` in `timeZone` to a Unix ms timestamp.
+ */
+export function logicalDayStartMs(
+  isoDate: string,
+  timeZone: string,
+  dayStartOffsetSecs: number,
+): number {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const hh = Math.floor(dayStartOffsetSecs / 3600) % 24;
+  const mm = Math.floor((dayStartOffsetSecs % 3600) / 60);
+  const ss = dayStartOffsetSecs % 60;
+  const targetUtcWall = Date.UTC(y, m - 1, d, hh, mm, ss);
   try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
+    let guess = targetUtcWall;
+    const fmt = new Intl.DateTimeFormat("en-CA", {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
       timeZone,
-    }).formatToParts(new Date(shiftedMs));
-    const y = parts.find((p) => p.type === "year")?.value ?? "1970";
-    const m = parts.find((p) => p.type === "month")?.value ?? "01";
-    const d = parts.find((p) => p.type === "day")?.value ?? "01";
-    return `${y}-${m}-${d}`;
+    });
+    for (let i = 0; i < 2; i++) {
+      const parts = fmt.formatToParts(new Date(guess));
+      const py = Number(parts.find((p) => p.type === "year")?.value ?? y);
+      const pm = Number(parts.find((p) => p.type === "month")?.value ?? m);
+      const pd = Number(parts.find((p) => p.type === "day")?.value ?? d);
+      const phRaw = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+      const ph = phRaw === 24 ? 0 : phRaw;
+      const pmin = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+      const psec = Number(parts.find((p) => p.type === "second")?.value ?? 0);
+      const observedWall = Date.UTC(py, pm - 1, pd, ph, pmin, psec);
+      const diff = targetUtcWall - observedWall;
+      if (diff === 0) break;
+      guess += diff;
+    }
+    return guess;
   } catch {
-    const d = new Date(shiftedMs);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    return new Date(y, m - 1, d, hh, mm, ss).getTime();
   }
 }
 
-export function fmtTaskSchedule(task: Task, timeZone?: string): string | null {
-  if (task.start_at_ms && task.end_at_ms) {
-    return `${fmtHHMM(task.start_at_ms, timeZone)} – ${fmtHHMM(task.end_at_ms, timeZone)}`;
+/**
+ * Resolves the civil calendar date (`YYYY-MM-DD`) a Task belongs to for Calendar & Upcoming views.
+ */
+export function taskCalendarDate(
+  task: Task,
+  timeZone: string,
+  todayIso: string,
+): string | null {
+  if (task.start_at_ms !== null) {
+    return civilDateOfMs(task.start_at_ms, timeZone);
   }
-  if (task.due_at_ms) {
-    return `截止 ${fmtHHMM(task.due_at_ms, timeZone)}`;
+  if (task.due_at_ms !== null) {
+    return civilDateOfMs(task.due_at_ms, timeZone);
   }
   if (task.due_date) {
-    const [, m, d] = task.due_date.split("-");
-    return m && d ? `${Number(m)}月${Number(d)}日` : task.due_date;
+    return task.due_date;
+  }
+  if (task.occurrence_date) {
+    return task.occurrence_date;
+  }
+  if (task.source.kind === "local" && task.status === "open") {
+    if (task.queue.kind === "today") return todayIso;
+    if (task.queue.kind === "tomorrow") return addDaysIso(todayIso, 1);
+  }
+  return null;
+}
+
+export function markerMatchesDate(
+  marker: CalendarMarker,
+  isoDate: string,
+  timeZone: string,
+): boolean {
+  if (marker.start_date) {
+    if (marker.end_date && marker.end_date > marker.start_date) {
+      return isoDate >= marker.start_date && isoDate < marker.end_date;
+    }
+    return marker.start_date === isoDate;
+  }
+  if (marker.start_at_ms !== null) {
+    const startIso = civilDateOfMs(marker.start_at_ms, timeZone);
+    if (marker.end_at_ms !== null && marker.end_at_ms > marker.start_at_ms) {
+      const endIso = civilDateOfMs(marker.end_at_ms - 1, timeZone);
+      return isoDate >= startIso && isoDate <= endIso;
+    }
+    return startIso === isoDate;
+  }
+  return false;
+}
+
+const JS_DAY_TO_WEEKDAY: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+export function repeatingMatchesDate(rep: Repeating, isoDate: string): boolean {
+  if (!rep.enabled) return false;
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return false;
+  const [y, m, d] = parts;
+  const dtMs = Date.UTC(y, m - 1, d);
+  const rule = rep.rule;
+  switch (rule.kind) {
+    case "every_n_days": {
+      const ap = rule.anchor_date.split("-").map(Number);
+      if (ap.length !== 3 || rule.interval_days <= 0) return false;
+      const anchorMs = Date.UTC(ap[0], ap[1] - 1, ap[2]);
+      if (dtMs < anchorMs) return false;
+      const diffDays = Math.round((dtMs - anchorMs) / 86_400_000);
+      return diffDays % rule.interval_days === 0;
+    }
+    case "days_of_week": {
+      const wd = JS_DAY_TO_WEEKDAY[new Date(dtMs).getUTCDay()];
+      return rule.days.includes(wd);
+    }
+    case "days_of_month":
+      return rule.days.includes(d);
+    case "days_of_year":
+      return rule.dates.some((x) => x.month === m && x.day === d);
+  }
+}
+
+export function fmtShortMonthDay(isoDate: string): string {
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return isoDate;
+  return `${parts[1]}月${parts[2]}日`;
+}
+
+export function fmtTaskSchedule(
+  task: Task,
+  timeZone?: string,
+  todayIso?: string,
+): string | null {
+  const tz = timeZone || "UTC";
+  const prefixDate = (iso: string): string => {
+    if (todayIso && iso === todayIso) return "";
+    return `${fmtShortMonthDay(iso)} `;
+  };
+
+  if (task.start_at_ms !== null && task.end_at_ms !== null && !task.all_day) {
+    const iso = civilDateOfMs(task.start_at_ms, tz);
+    return `${prefixDate(iso)}${fmtHHMM(task.start_at_ms, tz)} – ${fmtHHMM(task.end_at_ms, tz)}`;
+  }
+  if (task.start_at_ms !== null && !task.all_day) {
+    const iso = civilDateOfMs(task.start_at_ms, tz);
+    return `${prefixDate(iso)}${fmtHHMM(task.start_at_ms, tz)}`;
+  }
+  if (task.due_at_ms !== null) {
+    const iso = civilDateOfMs(task.due_at_ms, tz);
+    return `${prefixDate(iso)}截止 ${fmtHHMM(task.due_at_ms, tz)}`;
+  }
+  if (task.due_date) {
+    const label = fmtShortMonthDay(task.due_date);
+    return task.all_day ? `${label} · 全天` : label;
+  }
+  if (task.start_at_ms !== null && task.all_day) {
+    const iso = civilDateOfMs(task.start_at_ms, tz);
+    return `${fmtShortMonthDay(iso)} · 全天`;
   }
   return null;
 }
