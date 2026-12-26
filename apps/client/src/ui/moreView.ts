@@ -358,6 +358,40 @@ export function renderMoreView(
     `Priority ≥ ${s.calendar_importance_threshold}`,
   );
 
+  const smallGoalOptions = [
+    { value: "0", label: "不设每日目标" },
+    { value: "900", label: "15 分钟 / 天" },
+    { value: "1800", label: "30 分钟 / 天" },
+    { value: "2700", label: "45 分钟 / 天" },
+    { value: "3600", label: "60 分钟 / 天" },
+  ];
+  const smallGoalVal = String(s.small_tasks_daily_goal_secs ?? 0);
+  const smallGoalLabel = findLabel(
+    smallGoalOptions,
+    smallGoalVal,
+    s.small_tasks_daily_goal_secs ? `${Math.round(s.small_tasks_daily_goal_secs / 60)} 分钟 / 天` : "不设每日目标",
+  );
+
+  const freeClOptions = [
+    { value: "", label: "不关联清单" },
+    ...snap.checklists.map((c) => ({ value: c.checklist.id, label: c.checklist.name })),
+  ];
+  const freeClVal = s.free_time_checklist_id ?? "";
+  const freeClLabel = findLabel(freeClOptions, freeClVal, "不关联清单");
+
+  const quickQueueOptions = [
+    { value: "tomorrow", label: "明天 (TOMORROW，不打乱今日计划)" },
+    { value: "today", label: "今天 (TODAY)" },
+    { value: "someday", label: "将来 (SOMEDAY)" },
+  ];
+  const quickQueueVal =
+    s.default_quick_task_queue?.kind === "today"
+      ? "today"
+      : s.default_quick_task_queue?.kind === "someday"
+        ? "someday"
+        : "tomorrow";
+  const quickQueueLabel = findLabel(quickQueueOptions, quickQueueVal, "明天 (TOMORROW)");
+
   const bg = getAndroidBackgroundStatus();
   const bgReady =
     bg.keepAliveEnabled && bg.ignoringBatteryOptimizations && bg.notificationsGranted;
@@ -495,6 +529,38 @@ export function renderMoreView(
       </div>
 
       <div class="set-row">
+        <span>零碎待办每日时长目标</span>
+        <button class="picker-btn" id="sSmallGoal" type="button" data-w="1">
+          <span class="picker-val">${esc(smallGoalLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
+      </div>
+
+      <div class="set-row">
+        <span>自由时间展开清单</span>
+        <button class="picker-btn" id="sFreeCl" type="button" data-w="1">
+          <span class="picker-val">${esc(freeClLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
+      </div>
+
+      <div class="set-row">
+        <span>随手记默认队列</span>
+        <button class="picker-btn" id="sQuickQueue" type="button" data-w="1">
+          <span class="picker-val">${esc(quickQueueLabel)}</span>
+          <span class="picker-caret">⌄</span>
+        </button>
+      </div>
+
+      <div class="set-row">
+        <div style="min-width:0; padding-right:10px;">
+          <div style="font-size:13px;">非计划日折叠周期目标</div>
+          <div class="sec-sub">如工作日目标在周末自动折叠，减少首页干扰</div>
+        </div>
+        <button type="button" class="sw ${s.hide_inactive_goals ? "is-on" : ""}" id="sHideInactive" data-w="1"></button>
+      </div>
+
+      <div class="set-row">
         <span>日历重要度上主页阈值</span>
         <button class="picker-btn" id="sCalTh" type="button" data-w="1">
           <span class="picker-val">${esc(calThLabel)}</span>
@@ -512,6 +578,9 @@ export function renderMoreView(
       <div class="set-row" style="gap:8px;">
         <button class="btn-glass" id="sSync" type="button" data-w="1" style="flex:1;">立即同步日历</button>
         <button class="btn-glass" id="sRoll" type="button" data-w="1" style="flex:1;">检查翻日</button>
+      </div>
+      <div class="set-row">
+        <button class="btn-glass" id="sTemplate" type="button" data-w="1" style="width:100%;">一键导入推荐日常模板（晨间 / 工作 / 运动 / 阅读 / 睡眠）</button>
       </div>
       <div class="set-row">
         <button class="btn-glass" id="sBak" type="button" style="width:100%;">导出服务端 JSON 备份</button>
@@ -637,6 +706,60 @@ export function renderMoreView(
     });
   });
 
+  container.querySelector("#sSmallGoal")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("零碎待办每日时长目标", smallGoalOptions, smallGoalVal, (val) => {
+      const n = Number(val);
+      const next = n > 0 ? n : null;
+      if (next !== (s.small_tasks_daily_goal_secs ?? null)) {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ small_tasks_daily_goal_secs: next }),
+          next ? `零碎待办每日目标设为 ${Math.round(next / 60)} 分钟` : "已取消零碎待办每日目标",
+        );
+      }
+    });
+  });
+
+  container.querySelector("#sFreeCl")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("自由时间展开清单", freeClOptions, freeClVal, (val) => {
+      const next = val || null;
+      if (next !== (s.free_time_checklist_id ?? null)) {
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ free_time_checklist_id: next }),
+          next ? "已绑定自由时间清单" : "已取消绑定自由时间清单",
+        );
+      }
+    });
+  });
+
+  container.querySelector("#sQuickQueue")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    ctx.openPicker("随手记默认队列", quickQueueOptions, quickQueueVal, (val) => {
+      if (val !== quickQueueVal) {
+        const queue =
+          val === "today"
+            ? ({ kind: "today" } as const)
+            : val === "someday"
+              ? ({ kind: "someday" } as const)
+              : ({ kind: "tomorrow" } as const);
+        void ctx.runWrite(
+          () => ctx.store.patchSettings({ default_quick_task_queue: queue }),
+          "已更新随手记默认队列",
+        );
+      }
+    });
+  });
+
+  container.querySelector("#sHideInactive")?.addEventListener("click", () => {
+    if (!ctx.canWrite()) return;
+    const next = !s.hide_inactive_goals;
+    void ctx.runWrite(
+      () => ctx.store.patchSettings({ hide_inactive_goals: next }),
+      next ? "非计划日目标将在主页折叠" : "主页展示全部周期目标",
+    );
+  });
+
   container.querySelector("#sCalTh")?.addEventListener("click", () => {
     if (!ctx.canWrite()) return;
     ctx.openPicker(
@@ -670,6 +793,17 @@ export function renderMoreView(
           ? `已翻日到 ${res.logical_date}（重置 ${res.checklists_reset} 项、提升 ${res.tasks_promoted} 项、生成 ${res.repeatings_materialized} 项）`
           : `当前逻辑日 ${res.logical_date} 无需翻日`,
       );
+    }
+  });
+
+  container.querySelector("#sTemplate")?.addEventListener("click", async () => {
+    const res = await ctx.runWrite(() => ctx.store.applyStarterTemplate());
+    if (res) {
+      if (res.goals_created === 0 && res.checklists_created === 0) {
+        ctx.toast("推荐模板项目已存在，未重复创建");
+      } else {
+        ctx.toast(`已导入 ${res.goals_created} 个目标与 ${res.checklists_created} 个清单`);
+      }
     }
   });
 

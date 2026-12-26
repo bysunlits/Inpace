@@ -28,6 +28,7 @@ import type {
   Settings,
   Shortcut,
   SnapshotResponse,
+  StarterTemplateResponse,
   StatsResponse,
   SwitchRequest,
   SwitchResponse,
@@ -240,6 +241,13 @@ export class InpaceApiClient {
     return this.request("PATCH", `/v1/intervals/${encodeURIComponent(intervalId)}`, { note });
   }
 
+  updateInterval(
+    intervalId: string,
+    req: { note?: string; time_ms?: number },
+  ): Promise<ItemEnvelope<Interval>> {
+    return this.request("PATCH", `/v1/intervals/${encodeURIComponent(intervalId)}`, req);
+  }
+
   getTimeline(fromMs?: number, toMs?: number): Promise<TimelineResponse> {
     const q = fromMs !== undefined && toMs !== undefined ? `?from_ms=${fromMs}&to_ms=${toMs}` : "";
     return this.request("GET", `/v1/timeline${q}`);
@@ -278,6 +286,17 @@ export class InpaceApiClient {
 
   overrideGoal(goalId: string, completed: boolean | null): Promise<ItemEnvelope<GoalView>> {
     return this.request("POST", `/v1/goals/${encodeURIComponent(goalId)}/override`, { completed });
+  }
+
+  adjustGoalCounter(
+    goalId: string,
+    req: { delta?: number; value?: number },
+  ): Promise<ItemEnvelope<GoalView>> {
+    return this.request("POST", `/v1/goals/${encodeURIComponent(goalId)}/counter`, req);
+  }
+
+  overrideSmallTasks(completed: boolean | null): Promise<ItemEnvelope<boolean | null>> {
+    return this.request("POST", "/v1/builtin/small-tasks/override", { completed });
   }
 
   // --- Tasks ---
@@ -445,6 +464,10 @@ export class InpaceApiClient {
 
   triggerRollover(): Promise<RolloverOutcome> {
     return this.request("POST", "/v1/admin/rollover", {});
+  }
+
+  applyStarterTemplate(): Promise<StarterTemplateResponse> {
+    return this.request("POST", "/v1/admin/starter-template", {});
   }
 
   downloadBackup(): Promise<Record<string, unknown>> {

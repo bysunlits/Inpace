@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "inpace-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jiff",
  "serde",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "inpace-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",

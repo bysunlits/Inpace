@@ -106,7 +106,10 @@ async fn continuous_timeflow_break_resume_and_concurrency() {
             color: "#3366ff".into(),
             home_sort: 1,
             hidden: false,
-            goal_type: Some(GoalType::Counter { count: 1 }),
+            goal_type: Some(GoalType::Counter {
+                count: 1,
+                manual: false,
+            }),
             timer_type: TimerType::FixedTimer { seconds: 1500 },
             period: Period::default(),
             pomodoro_secs: Some(420),
@@ -832,3 +835,124 @@ async fn sse_stream_emits_live_events_and_backup_exports_json() {
     let path = scheduler::write_json_backup(&db, tmp.path(), 5).unwrap();
     assert!(path.exists());
 }
+
+#[tokio::test]
+async fn timeto_enhancements_counter_backdate_notes_and_starter_template() {
+    let cfg = test_config(None, None);
+    let db = Db::open_in_memory(&cfg.timezone).unwrap();
+    let state = AppState::new(db, cfg).unwrap();
+    let app = server::router(state);
+
+    // 1. Apply starter template (idempotent).
+    let (st, tpl) = send_json(&app, "POST", "/v1/admin/starter-template", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(tpl["goals_created"], json!(5));
+    assert_eq!(tpl["checklists_created"], json!(3));
+
+    let (st, tpl2) = send_json(&app, "POST", "/v1/admin/starter-template", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(tpl2["goals_created"], json!(0));
+    assert_eq!(tpl2["checklists_created"], json!(0));
+
+    // 2. Inspect snapshot: Reading is manual Counter(3), SmallTasks has 1800s goal, FreeTime has checklist.
+    let (st, snap_val) = send_json(&app, "GET", "/v1/snapshot", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let snap: SnapshotResponse = serde_json::from_value(snap_val).unwrap();
+    assert_eq!(snap.builtin.small_tasks_target_secs, Some(1800));
+    assert!(!snap.builtin.small_tasks_completed);
+    assert!(snap.settings.free_time_checklist_id.is_some());
+
+    let reading = snap
+        .goals
+        .iter()
+        .find(|g| g.goal.name == "阅读")
+        .expect("starter Reading goal");
+    assert_eq!(reading.progress.counter_value, 0);
+    assert!(!reading.progress.completed);
+
+    // 3. Increment manual counter +1 three times -> completes!
+    for expected in 1..=3 {
+        let (st, res) = send_json(
+            &app,
+            "POST",
+            &format!("/v1/goals/{}/counter", reading.goal.id.as_str()),
+            None,
+            Some(json!({ "delta": 1 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(res["item"]["progress"]["counter_value"], json!(expected));
+        assert_eq!(res["item"]["progress"]["completed"], json!(expected == 3));
+    }
+
+    // 4. Override SmallTasks completed manually.
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/v1/builtin/small-tasks/override",
+        None,
+        Some(json!({ "completed": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, snap_val) = send_json(&app, "GET", "/v1/snapshot", None, None).await;
+    let snap2: SnapshotResponse = serde_json::from_value(snap_val).unwrap();
+    assert!(snap2.builtin.small_tasks_completed);
+
+    // 5. Switch to SmallTasks with note, wait/backdate start time, and check note stats breakdown.
+    let (st, sw) = send_json(
+        &app,
+        "POST",
+        "/v1/intervals/switch",
+        None,
+        Some(json!({
+            "target": { "kind": "small_tasks" },
+            "note": "取快递"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let active_id = sw["active"]["interval"]["id"].as_str().unwrap().to_owned();
+    let active_ms = sw["active"]["interval"]["time_ms"].as_i64().unwrap();
+
+    // Reject future start time.
+    let (st, _) = send_json(
+        &app,
+        "PATCH",
+        &format!("/v1/intervals/{active_id}"),
+        None,
+        Some(json!({ "time_ms": active_ms + 600_000 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Backdate by moving the initial interval earlier? Since initial FreeTime was just created,
+    // verify moving active_id strictly before initial FreeTime returns 409 Conflict!
+    let (st, _) = send_json(
+        &app,
+        "PATCH",
+        &format!("/v1/intervals/{active_id}"),
+        None,
+        Some(json!({ "time_ms": active_ms - 600_000 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Verify stats endpoint includes per-note breakdown entry for "取快递".
+    let (st, stats_val) = send_json(&app, "GET", "/v1/stats?all=true", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let small_entry = stats_val["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["target_kind"] == json!("small_tasks"))
+        .expect("small_tasks stats entry");
+    assert!(
+        small_entry["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["note"] == json!("取快递"))
+    );
+}
+

@@ -1,7 +1,11 @@
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    store::checklists,
+};
 use inpace_core::{
     api::PatchSettingsRequest,
-    model::{DefaultTaskTimer, Settings},
+    ids::ChecklistId,
+    model::{DefaultTaskTimer, Settings, TaskQueue},
     time,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -16,6 +20,10 @@ pub const KEY_DEFAULT_SMALL_TASKS_TIMER: &str = "default_small_tasks_timer";
 pub const KEY_DEFAULT_BREAK_SECS: &str = "default_break_secs";
 pub const KEY_CALENDAR_IMPORTANCE_THRESHOLD: &str = "calendar_importance_threshold";
 pub const KEY_ZEN_MODE: &str = "zen_mode";
+pub const KEY_SMALL_TASKS_DAILY_GOAL_SECS: &str = "small_tasks_daily_goal_secs";
+pub const KEY_FREE_TIME_CHECKLIST_ID: &str = "free_time_checklist_id";
+pub const KEY_DEFAULT_QUICK_TASK_QUEUE: &str = "default_quick_task_queue";
+pub const KEY_HIDE_INACTIVE_GOALS: &str = "hide_inactive_goals";
 pub const KEY_LAST_ROLLOVER_DATE: &str = "system.last_rollover_date";
 pub const KEY_AUMN_CAL_CURSOR_MS: &str = "system.aumn_cal_cursor_ms";
 
@@ -107,6 +115,26 @@ pub fn load_settings(conn: &Connection) -> Result<Settings> {
     {
         s.zen_mode = parsed;
     }
+    if let Some(v) = get_raw(conn, KEY_SMALL_TASKS_DAILY_GOAL_SECS)?
+        && let Ok(parsed) = serde_json::from_value::<Option<u64>>(v)
+    {
+        s.small_tasks_daily_goal_secs = parsed.filter(|&secs| secs > 0);
+    }
+    if let Some(v) = get_raw(conn, KEY_FREE_TIME_CHECKLIST_ID)?
+        && let Ok(parsed) = serde_json::from_value::<Option<ChecklistId>>(v)
+    {
+        s.free_time_checklist_id = parsed;
+    }
+    if let Some(v) = get_raw(conn, KEY_DEFAULT_QUICK_TASK_QUEUE)?
+        && let Ok(parsed) = serde_json::from_value::<TaskQueue>(v)
+    {
+        s.default_quick_task_queue = parsed;
+    }
+    if let Some(v) = get_raw(conn, KEY_HIDE_INACTIVE_GOALS)?
+        && let Ok(parsed) = serde_json::from_value::<bool>(v)
+    {
+        s.hide_inactive_goals = parsed;
+    }
     Ok(s)
 }
 
@@ -165,6 +193,46 @@ pub fn patch_settings(
     }
     if let Some(zen) = req.zen_mode {
         set_raw(tx, KEY_ZEN_MODE, &serde_json::to_value(zen)?, now_ms)?;
+    }
+    if let Some(goal_secs) = req.small_tasks_daily_goal_secs {
+        if let Some(secs) = goal_secs
+            && secs == 0
+        {
+            return Err(Error::invalid("small_tasks_daily_goal_secs must be > 0 when set"));
+        }
+        set_raw(
+            tx,
+            KEY_SMALL_TASKS_DAILY_GOAL_SECS,
+            &serde_json::to_value(goal_secs)?,
+            now_ms,
+        )?;
+    }
+    if let Some(checklist_id) = &req.free_time_checklist_id {
+        if let Some(cid) = checklist_id {
+            checklists::get(tx, cid)?;
+        }
+        set_raw(
+            tx,
+            KEY_FREE_TIME_CHECKLIST_ID,
+            &serde_json::to_value(checklist_id)?,
+            now_ms,
+        )?;
+    }
+    if let Some(queue) = &req.default_quick_task_queue {
+        set_raw(
+            tx,
+            KEY_DEFAULT_QUICK_TASK_QUEUE,
+            &serde_json::to_value(queue)?,
+            now_ms,
+        )?;
+    }
+    if let Some(hide_inactive) = req.hide_inactive_goals {
+        set_raw(
+            tx,
+            KEY_HIDE_INACTIVE_GOALS,
+            &serde_json::to_value(hide_inactive)?,
+            now_ms,
+        )?;
     }
 
     let settings = load_settings(tx)?;

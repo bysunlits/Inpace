@@ -88,8 +88,16 @@ pub struct Interval {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GoalType {
-    Timer { seconds: u64 },
-    Counter { count: u32 },
+    Timer {
+        seconds: u64,
+    },
+    Counter {
+        count: u32,
+        /// When `true`, progress comes from explicit `+1/-1` counter increments (e.g. "read 5 chapters")
+        /// rather than interval launch count. When `false`, starting the goal counts automatically (plus any manual delta).
+        #[serde(default)]
+        manual: bool,
+    },
     Checklist,
 }
 
@@ -298,6 +306,9 @@ pub enum RepeatingRule {
     },
     DaysOfMonth {
         days: Vec<u8>,
+        /// When `true`, also matches the last calendar day of every month (28/29/30/31).
+        #[serde(default)]
+        last_day: bool,
     },
     DaysOfYear {
         dates: Vec<MonthDay>,
@@ -367,6 +378,10 @@ pub enum DefaultTaskTimer {
     FixedTimer { seconds: u64 },
 }
 
+fn default_quick_task_queue() -> TaskQueue {
+    TaskQueue::Tomorrow
+}
+
 /// Global settings stored in the `kv` table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -378,6 +393,18 @@ pub struct Settings {
     /// Minimum `aumn-cal` priority (`0..=3`, where `2` is normal and `3` is high) treated as important.
     pub calendar_importance_threshold: u8,
     pub zen_mode: bool,
+    /// Optional daily goal target (seconds) for the built-in `SmallTasks` container (e.g. 1800s = 30m).
+    #[serde(default)]
+    pub small_tasks_daily_goal_secs: Option<u64>,
+    /// Optional checklist displayed inline on Home whenever `FreeTime` is active.
+    #[serde(default)]
+    pub free_time_checklist_id: Option<ChecklistId>,
+    /// Default queue for the quick brain-dump capture bar (`Tomorrow` by default, timeto.me style).
+    #[serde(default = "default_quick_task_queue")]
+    pub default_quick_task_queue: TaskQueue,
+    /// When `true`, folds goals whose `DaysOfWeek` schedule does not include today.
+    #[serde(default)]
+    pub hide_inactive_goals: bool,
 }
 
 impl Default for Settings {
@@ -390,6 +417,10 @@ impl Default for Settings {
             default_break_secs: 300,
             calendar_importance_threshold: 3,
             zen_mode: false,
+            small_tasks_daily_goal_secs: None,
+            free_time_checklist_id: None,
+            default_quick_task_queue: default_quick_task_queue(),
+            hide_inactive_goals: false,
         }
     }
 }

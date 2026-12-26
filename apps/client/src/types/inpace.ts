@@ -55,7 +55,7 @@ export interface IntervalSpan {
 
 export type GoalType =
   | { kind: "timer"; seconds: number }
-  | { kind: "counter"; count: number }
+  | { kind: "counter"; count: number; manual?: boolean }
   | { kind: "checklist" };
 
 export type TimerType =
@@ -96,6 +96,7 @@ export interface GoalProgress {
   direct_secs: number;
   total_secs: number;
   launch_count: number;
+  counter_value?: number;
   target_secs: number | null;
   target_count: number | null;
   checklist_checked: number | null;
@@ -213,7 +214,7 @@ export interface MonthDay {
 export type RepeatingRule =
   | { kind: "every_n_days"; interval_days: number; anchor_date: string }
   | { kind: "days_of_week"; days: Weekday[] }
-  | { kind: "days_of_month"; days: number[] }
+  | { kind: "days_of_month"; days: number[]; last_day?: boolean }
   | { kind: "days_of_year"; dates: MonthDay[] };
 
 export interface Repeating {
@@ -274,12 +275,19 @@ export interface Settings {
   default_break_secs: number;
   calendar_importance_threshold: number;
   zen_mode: boolean;
+  small_tasks_daily_goal_secs?: number | null;
+  free_time_checklist_id?: string | null;
+  default_quick_task_queue?: TaskQueue;
+  hide_inactive_goals?: boolean;
 }
 
 export interface BuiltinContainersView {
   free_time_secs_today: number;
   small_tasks_secs_today: number;
   break_secs_today: number;
+  small_tasks_target_secs?: number | null;
+  small_tasks_manual_override?: boolean | null;
+  small_tasks_completed?: boolean;
 }
 
 export interface SnapshotResponse {
@@ -374,11 +382,18 @@ export interface TimelineResponse {
   spans: IntervalSpan[];
 }
 
+export interface NoteStatsEntry {
+  note: string;
+  duration_secs: number;
+  count: number;
+}
+
 export interface TargetStatsEntry {
   target_kind: string;
   target_id: string | null;
   duration_secs: number;
   launch_count: number;
+  notes?: NoteStatsEntry[];
 }
 
 export interface StatsResponse {
@@ -388,6 +403,13 @@ export interface StatsResponse {
   to_ms: number;
   total_tracked_secs: number;
   entries: TargetStatsEntry[];
+}
+
+export interface StarterTemplateResponse {
+  state_version: number;
+  server_now_ms: number;
+  goals_created: number;
+  checklists_created: number;
 }
 
 export interface CalendarSyncStatus {
@@ -466,6 +488,10 @@ export interface PatchSettingsRequest {
   default_break_secs?: number;
   calendar_importance_threshold?: number;
   zen_mode?: boolean;
+  small_tasks_daily_goal_secs?: number | null;
+  free_time_checklist_id?: string | null;
+  default_quick_task_queue?: TaskQueue;
+  hide_inactive_goals?: boolean;
 }
 
 export interface CreateChecklistRequest {

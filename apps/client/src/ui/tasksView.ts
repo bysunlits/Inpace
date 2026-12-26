@@ -42,6 +42,80 @@ export class TasksController {
   calYear: number | null = null;
   calMonth: number | null = null; // 1..12
   selectedDateIso: string | null = null;
+  private quickQueueChoice: "today" | "tomorrow" | "someday" | null = null;
+
+  private resolveQuickQueue(snap: SnapshotResponse): "today" | "tomorrow" | "someday" {
+    if (this.quickQueueChoice) return this.quickQueueChoice;
+    const k = snap.settings.default_quick_task_queue?.kind;
+    if (k === "today" || k === "someday" || k === "tomorrow") return k;
+    return "tomorrow";
+  }
+
+  private renderQuickCaptureBar(snap: SnapshotResponse, isImportantDefault: boolean): string {
+    const q = this.resolveQuickQueue(snap);
+    const qLabel = q === "today" ? "今天" : q === "someday" ? "将来" : "明天";
+    return `
+      <div class="quick-bar glass">
+        <input class="quick-inp" id="tQuickInp" placeholder="${
+          isImportantDefault ? "随手记一条任务，回车即存..." : "脑子里闪过一件事？回车丢进列表..."
+        }" autocomplete="off" />
+        <button class="chip-btn is-on" id="tQuickQueue" type="button" title="点击切换默认队列">${qLabel}</button>
+        <button class="btn-fill quick-go" id="tQuickGo" type="button" data-w="1">记下</button>
+      </div>
+    `;
+  }
+
+  private bindQuickCapture(
+    container: HTMLElement,
+    snap: SnapshotResponse,
+    ctx: UiContext,
+    isImportantDefault: boolean,
+  ): void {
+    const inp = container.querySelector<HTMLInputElement>("#tQuickInp");
+    const qBtn = container.querySelector<HTMLButtonElement>("#tQuickQueue");
+    const goBtn = container.querySelector<HTMLButtonElement>("#tQuickGo");
+    if (!inp || !qBtn || !goBtn) return;
+
+    qBtn.addEventListener("click", () => {
+      const cur = this.resolveQuickQueue(snap);
+      const next = cur === "tomorrow" ? "today" : cur === "today" ? "someday" : "tomorrow";
+      this.quickQueueChoice = next;
+      qBtn.textContent = next === "today" ? "今天" : next === "someday" ? "将来" : "明天";
+    });
+
+    const submit = async () => {
+      const title = inp.value.trim();
+      if (!title) return;
+      const q = this.resolveQuickQueue(snap);
+      const queue =
+        q === "today"
+          ? ({ kind: "today" } as const)
+          : q === "someday"
+            ? ({ kind: "someday" } as const)
+            : ({ kind: "tomorrow" } as const);
+      const label = q === "today" ? "今天" : q === "someday" ? "将来" : "明天";
+      const ok = await ctx.runWrite(
+        () =>
+          ctx.store.createTask({
+            title,
+            queue,
+            is_important: isImportantDefault,
+          }),
+        `已记入「${label}」`,
+      );
+      if (ok) {
+        inp.value = "";
+      }
+    };
+
+    goBtn.addEventListener("click", () => void submit());
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submit();
+      }
+    });
+  }
 
   private ensureDateDefaults(snap: SnapshotResponse): void {
     if (!this.selectedDateIso) {
@@ -126,9 +200,10 @@ export class TasksController {
     };
 
     container.innerHTML = `
+      ${this.renderQuickCaptureBar(snap, false)}
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <button class="btn-glass" id="tStartSmall" type="button" data-w="1">选择一项开始计时</button>
-        <button class="btn-fill" id="tAddSmall" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 记一条</button>
+        <button class="btn-glass" id="tAddSmall" type="button" data-w="1" style="padding:7px 12px; font-size:12px;">+ 详细新建</button>
       </div>
       <div class="card-list glass">
         ${list.length ? list.map(renderSmallRow).join("") : `<div class="empty-row">今日零碎待办已清空</div>`}
@@ -147,6 +222,8 @@ export class TasksController {
           : ""
       }
     `;
+
+    this.bindQuickCapture(container, snap, ctx, false);
 
     const combined = [...list, ...upcomingCalSmall];
 
@@ -723,7 +800,12 @@ export class TasksController {
     const finished = snap.other_tasks.filter((tv) => tv.task.status !== "open");
     const calEnabled = Boolean(ctx.store.getState().calendarStatus?.enabled);
 
-    const renderGroup = (title: string, items: TaskView[], showEmpty = false) => {
+    const renderGroup = (
+      title: string,
+      items: TaskView[],
+      showEmpty = false,
+      quickMove?: { to: "today" | "tomorrow"; label: string },
+    ) => {
       if (!items.length && !showEmpty) return "";
       return `
         <div class="sec-title"><span>${esc(title)} (${items.length})</span></div>
@@ -734,6 +816,7 @@ export class TasksController {
                   .map((tv) => {
                     const t = tv.task;
                     const sched = fmtTaskSchedule(t, tz, todayIso);
+                    const canMove = quickMove && t.source.kind === "local";
                     return `
                       <div class="task-row">
                         <button class="chk" data-ac="${esc(t.id)}" type="button" data-w="1"></button>
@@ -746,6 +829,11 @@ export class TasksController {
                             ${tv.tracked_secs_total > 0 ? `<span class="badge badge--jade">已记 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
                           </div>
                         </button>
+                        ${
+                          canMove
+                            ? `<button class="chip-btn" data-mv="${esc(t.id)}" data-mv-to="${quickMove.to}" type="button" data-w="1" style="height:26px; padding:0 9px; flex-shrink:0;">${quickMove.label}</button>`
+                            : ""
+                        }
                       </div>
                     `;
                   })
@@ -757,20 +845,21 @@ export class TasksController {
     };
 
     const folderBlocks = Array.from(folderMap.entries())
-      .map(([name, items]) => renderGroup(`文件夹 · ${name}`, items))
+      .map(([name, items]) => renderGroup(`文件夹 · ${name}`, items, false, { to: "today", label: "→ 今天" }))
       .join("");
 
     container.innerHTML = `
+      ${this.renderQuickCaptureBar(snap, false)}
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <div>
           ${calEnabled ? `<button class="btn-glass" id="allSyncCal" type="button" data-w="1" style="padding:7px 12px; font-size:12px;">↻ 同步日历</button>` : ""}
         </div>
-        <button class="btn-fill" id="addT" type="button" data-w="1" style="padding:8px 14px; font-size:12px;">+ 新建任务</button>
+        <button class="btn-glass" id="addT" type="button" data-w="1" style="padding:7px 12px; font-size:12px;">+ 详细新建</button>
       </div>
-      ${renderGroup("今天", todayOpen, true)}
+      ${renderGroup("今天", todayOpen, true, { to: "tomorrow", label: "→ 明天" })}
       ${renderGroup("即将到来 / 日程排期", upcomingScheduled)}
-      ${renderGroup("明天", tomorrowOpen, true)}
-      ${renderGroup("将来 (SOMEDAY)", somedayOpen)}
+      ${renderGroup("明天", tomorrowOpen, true, { to: "today", label: "→ 今天" })}
+      ${renderGroup("将来 (SOMEDAY)", somedayOpen, false, { to: "today", label: "→ 今天" })}
       ${folderBlocks}
       <div class="sec-title"><span>已完成 / 已忽略 (${finished.length})</span></div>
       <div class="card-list glass">
@@ -802,6 +891,8 @@ export class TasksController {
       </div>
     `;
 
+    this.bindQuickCapture(container, snap, ctx, false);
+
     const allTasks = [...todayOpen, ...snap.other_tasks];
     container.querySelector("#allSyncCal")?.addEventListener("click", async () => {
       const res = await ctx.runWrite(() => ctx.store.syncCalendarNow());
@@ -815,6 +906,16 @@ export class TasksController {
     container.querySelectorAll<HTMLButtonElement>("[data-ac]").forEach((btn) => {
       btn.addEventListener("click", () => {
         void ctx.completeTaskWithConflict(btn.dataset.ac!, false);
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>("[data-mv]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.mv!;
+        const to = btn.dataset.mvTo === "today" ? "today" : "tomorrow";
+        void ctx.runWrite(
+          () => ctx.store.updateTask(id, { queue: { kind: to } }),
+          to === "today" ? "已移入「今天」" : "已推迟到「明天」",
+        );
       });
     });
     container.querySelectorAll<HTMLButtonElement>("[data-ae]").forEach((btn) => {

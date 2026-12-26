@@ -264,8 +264,14 @@ export function repeatingMatchesDate(rep: Repeating, isoDate: string): boolean {
       const wd = JS_DAY_TO_WEEKDAY[new Date(dtMs).getUTCDay()];
       return rule.days.includes(wd);
     }
-    case "days_of_month":
-      return rule.days.includes(d);
+    case "days_of_month": {
+      if (rule.days.includes(d)) return true;
+      if (rule.last_day) {
+        const lastDayOfMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        return d === lastDayOfMonth;
+      }
+      return false;
+    }
     case "days_of_year":
       return rule.dates.some((x) => x.month === m && x.day === d);
   }
@@ -334,8 +340,11 @@ export function fmtRepeatingRule(rule: RepeatingRule): string {
       return rule.days.length === 7
         ? "每天"
         : `每周${rule.days.map((d) => WEEKDAY_LABELS[d]).join("、")}`;
-    case "days_of_month":
-      return `每月 ${rule.days.join("、")} 日`;
+    case "days_of_month": {
+      const parts = rule.days.map((d) => `${d}日`);
+      if (rule.last_day) parts.push("月末");
+      return `每月 ${parts.join("、")}`;
+    }
     case "days_of_year":
       return `每年 ${rule.dates.map((x) => `${x.month}/${x.day}`).join("、")}`;
   }

@@ -18,11 +18,18 @@ use std::{
 };
 use tokio::sync::{broadcast, watch};
 
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
-    1,
-    "0001_init.sql",
-    include_str!("../../../migrations/0001_init.sql"),
-)];
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (
+        1,
+        "0001_init.sql",
+        include_str!("../../../migrations/0001_init.sql"),
+    ),
+    (
+        2,
+        "0002_timeto_enhancements.sql",
+        include_str!("../../../migrations/0002_timeto_enhancements.sql"),
+    ),
+];
 
 pub fn now_ms() -> i64 {
     SystemTime::now()

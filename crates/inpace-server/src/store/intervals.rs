@@ -373,14 +373,46 @@ pub fn update_note(
     tx: &Transaction<'_>,
     id: &IntervalId,
     req: &UpdateIntervalNoteRequest,
+    now_ms: i64,
     actor: &str,
 ) -> Result<Interval> {
     let mut interval = get_by_id(tx, id)?;
-    interval.note = req.note.clone();
+    if let Some(note) = &req.note {
+        interval.note = note.clone();
+    }
+    if let Some(new_ms) = req.time_ms
+        && new_ms != interval.time_ms
+    {
+        if new_ms > now_ms {
+            return Err(Error::invalid("开始时间不能晚于当前时刻"));
+        }
+        let prev_ms: Option<i64> = tx
+            .prepare_cached("SELECT MAX(time_ms) FROM intervals WHERE time_ms < ?1")?
+            .query_row([interval.time_ms], |row| row.get(0))?;
+        if let Some(prev) = prev_ms
+            && new_ms <= prev
+        {
+            return Err(Error::conflict("开始时间必须晚于上一段活动的开始时刻"));
+        }
+        let next_ms: Option<i64> = tx
+            .prepare_cached("SELECT MIN(time_ms) FROM intervals WHERE time_ms > ?1")?
+            .query_row([interval.time_ms], |row| row.get(0))?;
+        if let Some(next) = next_ms
+            && new_ms >= next
+        {
+            return Err(Error::conflict("开始时间必须早于下一段活动的开始时刻"));
+        }
+        interval.time_ms = new_ms;
+    }
     interval.updated_by = actor.to_owned();
     tx.execute(
-        "UPDATE intervals SET note = ?1, updated_by = ?2 WHERE id = ?3",
-        params![interval.note, interval.updated_by, interval.id.as_str()],
+        "UPDATE intervals SET time_ms = ?1, note = ?2, updated_by = ?3 WHERE id = ?4",
+        params![
+            interval.time_ms,
+            interval.note,
+            interval.updated_by,
+            interval.id.as_str()
+        ],
     )?;
     Ok(interval)
 }

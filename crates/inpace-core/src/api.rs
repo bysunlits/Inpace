@@ -58,9 +58,13 @@ pub struct ResumeRequest {
     pub expected_state_version: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UpdateIntervalNoteRequest {
-    pub note: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Optional adjusted start timestamp (`time_ms`). Must stay strictly between adjacent cutpoints and `<= now_ms`.
+    #[serde(default)]
+    pub time_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,6 +105,12 @@ pub struct BuiltinContainersView {
     pub free_time_secs_today: u64,
     pub small_tasks_secs_today: u64,
     pub break_secs_today: u64,
+    #[serde(default)]
+    pub small_tasks_target_secs: Option<u64>,
+    #[serde(default)]
+    pub small_tasks_manual_override: Option<bool>,
+    #[serde(default)]
+    pub small_tasks_completed: bool,
 }
 
 /// Full live state returned by `GET /v1/snapshot`.
@@ -198,6 +208,16 @@ pub struct UpdateGoalRequest {
 pub struct GoalOverrideRequest {
     /// `Some(true)` forces completed, `Some(false)` forces incomplete, `None` clears manual override.
     pub completed: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GoalCounterRequest {
+    /// Incremental adjustment (e.g. `+1` or `-1`) applied to the goal's active period counter.
+    #[serde(default)]
+    pub delta: Option<i32>,
+    /// Optional explicit target counter value (`>= 0`) overriding the current period counter.
+    #[serde(default)]
+    pub value: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -445,6 +465,14 @@ pub struct PatchSettingsRequest {
     pub calendar_importance_threshold: Option<u8>,
     #[serde(default)]
     pub zen_mode: Option<bool>,
+    #[serde(default)]
+    pub small_tasks_daily_goal_secs: Option<Option<u64>>,
+    #[serde(default)]
+    pub free_time_checklist_id: Option<Option<ChecklistId>>,
+    #[serde(default)]
+    pub default_quick_task_queue: Option<TaskQueue>,
+    #[serde(default)]
+    pub hide_inactive_goals: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -457,11 +485,20 @@ pub struct TimelineResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NoteStatsEntry {
+    pub note: String,
+    pub duration_secs: u64,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TargetStatsEntry {
     pub target_kind: String,
     pub target_id: Option<String>,
     pub duration_secs: u64,
     pub launch_count: u32,
+    #[serde(default)]
+    pub notes: Vec<NoteStatsEntry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -472,6 +509,14 @@ pub struct StatsResponse {
     pub to_ms: i64,
     pub total_tracked_secs: u64,
     pub entries: Vec<TargetStatsEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StarterTemplateResponse {
+    pub state_version: i64,
+    pub server_now_ms: i64,
+    pub goals_created: u32,
+    pub checklists_created: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -122,6 +122,9 @@ pub struct GoalProgress {
     pub direct_secs: u64,
     pub total_secs: u64,
     pub launch_count: u32,
+    /// Effective counter value for `GoalType::Counter` (manual increments or `launch_count + delta`).
+    #[serde(default)]
+    pub counter_value: u32,
     pub target_secs: Option<u64>,
     pub target_count: Option<u32>,
     pub checklist_checked: Option<u32>,
@@ -162,7 +165,7 @@ pub fn goal_subtrees(goals: &[Goal]) -> HashMap<GoalId, Vec<GoalId>> {
 /// - manual override (`Some(true/false)`)
 /// - `GoalType::None` (always completed)
 /// - `GoalType::Timer { seconds }` (accumulated period seconds across subtree >= seconds)
-/// - `GoalType::Counter { count }` (period launch count across subtree >= count; count = 1 completes immediately on launch)
+/// - `GoalType::Counter { count, manual }` (when `manual=true`, uses `counter_delta.max(0)`; otherwise `launch_count + counter_delta`)
 /// - `GoalType::Checklist` (linked checklist has >= 1 item and all items checked)
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_goal_progress(
@@ -173,6 +176,7 @@ pub fn evaluate_goal_progress(
     usage_by_goal: &HashMap<GoalId, TargetUsage>,
     checklist_items: Option<&[ChecklistItem]>,
     manual_override: Option<bool>,
+    counter_delta: i32,
 ) -> GoalProgress {
     let active_today = match &goal.period {
         Period::DaysOfWeek { days } => days.contains(&Weekday::from_jiff(logical_day.weekday())),
@@ -195,6 +199,7 @@ pub fn evaluate_goal_progress(
     let mut target_count = None;
     let mut checklist_checked = None;
     let mut checklist_total = None;
+    let mut counter_value = total_launches;
 
     let computed_completed = match &goal.goal_type {
         None => true,
@@ -202,9 +207,14 @@ pub fn evaluate_goal_progress(
             target_secs = Some(*seconds);
             total_secs >= *seconds
         }
-        Some(GoalType::Counter { count }) => {
+        Some(GoalType::Counter { count, manual }) => {
             target_count = Some(*count);
-            total_launches >= *count
+            counter_value = if *manual {
+                counter_delta.max(0) as u32
+            } else {
+                (i64::from(total_launches) + i64::from(counter_delta)).max(0) as u32
+            };
+            counter_value >= *count
         }
         Some(GoalType::Checklist) => {
             let items = checklist_items.unwrap_or(&[]);
@@ -225,6 +235,7 @@ pub fn evaluate_goal_progress(
         direct_secs,
         total_secs,
         launch_count: total_launches,
+        counter_value,
         target_secs,
         target_count,
         checklist_checked,
@@ -267,7 +278,9 @@ pub fn repeating_matches_date(rule: &RepeatingRule, date: Date) -> Result<bool, 
         RepeatingRule::DaysOfWeek { days } => {
             Ok(days.contains(&Weekday::from_jiff(date.weekday())))
         }
-        RepeatingRule::DaysOfMonth { days } => Ok(days.contains(&(date.day() as u8))),
+        RepeatingRule::DaysOfMonth { days, last_day } => {
+            Ok(days.contains(&(date.day() as u8)) || (*last_day && date.day() == date.days_in_month()))
+        }
         RepeatingRule::DaysOfYear { dates } => {
             let month = date.month() as u8;
             let day = date.day() as u8;
@@ -312,10 +325,10 @@ pub fn validate_repeating_rule(rule: &RepeatingRule) -> Result<(), ValidationErr
                 ));
             }
         }
-        RepeatingRule::DaysOfMonth { days } => {
-            if days.is_empty() || days.iter().any(|&d| !(1..=31).contains(&d)) {
+        RepeatingRule::DaysOfMonth { days, last_day } => {
+            if (days.is_empty() && !*last_day) || days.iter().any(|&d| !(1..=31).contains(&d)) {
                 return Err(ValidationError::Invalid(
-                    "days_of_month must contain valid day numbers 1..=31".into(),
+                    "days_of_month must contain valid day numbers 1..=31 or last_day=true".into(),
                 ));
             }
         }

@@ -25,11 +25,11 @@ use inpace_core::{
     api::{
         BreakRequest, CreateChecklistItemRequest, CreateChecklistRequest, CreateGoalRequest,
         CreateNoteFolderRequest, CreateNoteRequest, CreateRepeatingRequest, CreateShortcutRequest,
-        CreateTaskRequest, DeleteResponse, GoalOverrideRequest, ItemEnvelope, ListEnvelope,
-        LoginRequest, PatchSettingsRequest, ResumeRequest, SessionResponse, SwitchRequest,
-        SwitchResponse, SwitchTarget, TaskActionRequest, TaskFilterQuery, TaskMutationResponse,
-        UpdateChecklistItemRequest, UpdateChecklistRequest, UpdateGoalRequest,
-        UpdateIntervalNoteRequest, UpdateNoteFolderRequest, UpdateNoteRequest,
+        CreateTaskRequest, DeleteResponse, GoalCounterRequest, GoalOverrideRequest, ItemEnvelope,
+        ListEnvelope, LoginRequest, PatchSettingsRequest, ResumeRequest, SessionResponse,
+        StarterTemplateResponse, SwitchRequest, SwitchResponse, SwitchTarget, TaskActionRequest,
+        TaskFilterQuery, TaskMutationResponse, UpdateChecklistItemRequest, UpdateChecklistRequest,
+        UpdateGoalRequest, UpdateIntervalNoteRequest, UpdateNoteFolderRequest, UpdateNoteRequest,
         UpdateRepeatingRequest, UpdateShortcutRequest, UpdateTaskRequest,
     },
     ids::{
@@ -86,6 +86,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/goals", get(list_goals).post(create_goal))
         .route("/v1/goals/{id}", patch(update_goal).delete(delete_goal))
         .route("/v1/goals/{id}/override", post(override_goal))
+        .route("/v1/goals/{id}/counter", post(adjust_goal_counter))
+        .route(
+            "/v1/builtin/small-tasks/override",
+            post(override_small_tasks),
+        )
         .route("/v1/tasks", get(list_tasks).post(create_task))
         .route(
             "/v1/tasks/{id}",
@@ -135,6 +140,7 @@ pub fn router(state: AppState) -> Router {
             get(get_kv).put(put_kv).delete(delete_kv),
         )
         .route("/v1/admin/rollover", post(trigger_rollover))
+        .route("/v1/admin/starter-template", post(apply_starter_template))
         .route("/v1/admin/backup", get(download_backup))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -629,8 +635,8 @@ async fn update_interval_note(
     let (state_version, server_now_ms, item) = state
         .db
         .run(move |d| {
-            d.write("interval_note", |tx, _| {
-                intervals::update_note(tx, &id, &req, &actor.name)
+            d.write("interval_update", |tx, now| {
+                intervals::update_note(tx, &id, &req, now, &actor.name)
             })
         })
         .await?;
@@ -765,6 +771,46 @@ async fn override_goal(
         .run(move |d| {
             d.write("goal_override", |tx, now| {
                 goals::set_manual_override(tx, &id, &req, now)
+            })
+        })
+        .await?;
+    Ok(Json(ItemEnvelope {
+        state_version,
+        server_now_ms,
+        item,
+    }))
+}
+
+async fn adjust_goal_counter(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Input(req): Input<GoalCounterRequest>,
+) -> Result<impl IntoResponse> {
+    let id = GoalId(id);
+    let (state_version, server_now_ms, item) = state
+        .db
+        .run(move |d| {
+            d.write("goal_counter", |tx, now| {
+                goals::adjust_counter(tx, &id, &req, now)
+            })
+        })
+        .await?;
+    Ok(Json(ItemEnvelope {
+        state_version,
+        server_now_ms,
+        item,
+    }))
+}
+
+async fn override_small_tasks(
+    State(state): State<AppState>,
+    Input(req): Input<GoalOverrideRequest>,
+) -> Result<impl IntoResponse> {
+    let (state_version, server_now_ms, item) = state
+        .db
+        .run(move |d| {
+            d.write("small_tasks_override", |tx, now| {
+                goals::set_builtin_override(tx, "small_tasks", &req, now)
             })
         })
         .await?;
@@ -1633,6 +1679,23 @@ async fn trigger_rollover(State(state): State<AppState>) -> Result<impl IntoResp
         .run(|d| scheduler::run_day_rollover_if_needed(d, db::now_ms()))
         .await?;
     Ok(Json(outcome))
+}
+
+async fn apply_starter_template(State(state): State<AppState>) -> Result<impl IntoResponse> {
+    let (state_version, server_now_ms, (goals_created, checklists_created)) = state
+        .db
+        .run(|d| {
+            d.write("starter_template", |tx, now| {
+                goals::apply_starter_template(tx, now)
+            })
+        })
+        .await?;
+    Ok(Json(StarterTemplateResponse {
+        state_version,
+        server_now_ms,
+        goals_created,
+        checklists_created,
+    }))
 }
 
 async fn download_backup(State(state): State<AppState>) -> Result<impl IntoResponse> {

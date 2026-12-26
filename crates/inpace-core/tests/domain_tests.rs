@@ -182,7 +182,15 @@ fn interval_slicing_clamps_day_boundary_and_evaluates_goal_completion() {
 
     let parent = make_goal(parent_id.clone(), None, Some(GoalType::Timer { seconds: 100 }), None);
     let child = make_goal(child_id.clone(), Some(parent_id.clone()), Some(GoalType::Timer { seconds: 60 }), None);
-    let counter = make_goal(counter_id.clone(), None, Some(GoalType::Counter { count: 1 }), None);
+    let counter = make_goal(
+        counter_id.clone(),
+        None,
+        Some(GoalType::Counter {
+            count: 1,
+            manual: false,
+        }),
+        None,
+    );
     let cl_goal = make_goal(checklist_goal_id.clone(), None, Some(GoalType::Checklist), Some(checklist_id.clone()));
 
     let day_start = 10_000_000;
@@ -231,12 +239,13 @@ fn interval_slicing_clamps_day_boundary_and_evaluates_goal_completion() {
         &usage.goals,
         None,
         None,
+        0,
     );
     assert_eq!(p_prog.direct_secs, 40);
     assert_eq!(p_prog.total_secs, 120);
     assert!(p_prog.completed);
 
-    // Counter { count: 1 } completes immediately upon launch even with 0ms elapsed!
+    // Counter { count: 1, manual: false } completes immediately upon launch even with 0ms elapsed!
     let c_prog = rules::evaluate_goal_progress(
         &counter,
         logical_day,
@@ -245,9 +254,45 @@ fn interval_slicing_clamps_day_boundary_and_evaluates_goal_completion() {
         &usage.goals,
         None,
         None,
+        0,
     );
     assert_eq!(c_prog.launch_count, 1);
+    assert_eq!(c_prog.counter_value, 1);
     assert!(c_prog.completed);
+
+    // Manual counter ignores launch_count and tracks explicit counter_delta (e.g. 5 book chapters).
+    let manual_counter = make_goal(
+        counter_id.clone(),
+        None,
+        Some(GoalType::Counter {
+            count: 5,
+            manual: true,
+        }),
+        None,
+    );
+    let mc_prog = rules::evaluate_goal_progress(
+        &manual_counter,
+        logical_day,
+        "2026-12-23".into(),
+        &subtrees[&counter_id],
+        &usage.goals,
+        None,
+        None,
+        3,
+    );
+    assert_eq!(mc_prog.counter_value, 3);
+    assert!(!mc_prog.completed);
+    let mc_done = rules::evaluate_goal_progress(
+        &manual_counter,
+        logical_day,
+        "2026-12-23".into(),
+        &subtrees[&counter_id],
+        &usage.goals,
+        None,
+        None,
+        5,
+    );
+    assert!(mc_done.completed);
 
     // Checklist goal completes only when all items are checked.
     let items = vec![
@@ -282,6 +327,7 @@ fn interval_slicing_clamps_day_boundary_and_evaluates_goal_completion() {
         &usage.goals,
         Some(&items),
         None,
+        0,
     );
     assert!(!cl_prog.completed);
     assert_eq!(cl_prog.checklist_checked, Some(1));
@@ -296,6 +342,7 @@ fn interval_slicing_clamps_day_boundary_and_evaluates_goal_completion() {
         &usage.goals,
         Some(&items),
         Some(true),
+        0,
     );
     assert!(cl_overridden.completed);
 }
@@ -316,8 +363,21 @@ fn repeating_rules_and_cycle_detection_work() {
     };
     assert!(rules::repeating_matches_date(&dow, date).unwrap());
 
-    let dom = RepeatingRule::DaysOfMonth { days: vec![1, 23] };
+    let dom = RepeatingRule::DaysOfMonth {
+        days: vec![1, 23],
+        last_day: false,
+    };
     assert!(rules::repeating_matches_date(&dom, date).unwrap());
+
+    let month_end = RepeatingRule::DaysOfMonth {
+        days: vec![],
+        last_day: true,
+    };
+    assert!(rules::validate_repeating_rule(&month_end).is_ok());
+    assert!(rules::repeating_matches_date(&month_end, time::parse_date("2026-02-28").unwrap()).unwrap());
+    assert!(!rules::repeating_matches_date(&month_end, time::parse_date("2026-02-27").unwrap()).unwrap());
+    assert!(rules::repeating_matches_date(&month_end, time::parse_date("2026-04-30").unwrap()).unwrap());
+    assert!(rules::repeating_matches_date(&month_end, time::parse_date("2024-02-29").unwrap()).unwrap());
 
     let doy = RepeatingRule::DaysOfYear {
         dates: vec![MonthDay { month: 12, day: 23 }],

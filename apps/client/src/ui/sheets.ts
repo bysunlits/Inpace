@@ -109,8 +109,15 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
       </div>
 
       <div class="field" id="gTypeCountBox" style="display:${goalTypeKind === "counter" ? "flex" : "none"};">
-        <label class="field-label" for="gTypeCnt">目标次数（1 次即点开即完成）</label>
+        <label class="field-label" for="gTypeCnt">目标次数</label>
         <input class="inp" id="gTypeCnt" type="number" min="1" value="${goalCount}" />
+        <div class="set-row" style="padding:8px 2px 2px; border:none;">
+          <div>
+            <div style="font-size:13px;">手动 +1 步进计数</div>
+            <div class="sec-sub">开启后适合「读 5 章书」；关闭则按点开即计次（如锻炼 1 次）</div>
+          </div>
+          <button type="button" class="sw ${existing?.goal_type?.kind === "counter" && existing.goal_type.manual ? "is-on" : ""}" id="gTypeManual"></button>
+        </div>
       </div>
 
       <div class="field">
@@ -278,6 +285,9 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
         });
       });
 
+      const manualBtn = body.querySelector<HTMLButtonElement>("#gTypeManual")!;
+      manualBtn.addEventListener("click", () => manualBtn.classList.toggle("is-on"));
+
       const keepBtn = body.querySelector<HTMLButtonElement>("#gKeepOn")!;
       keepBtn.addEventListener("click", () => keepBtn.classList.toggle("is-on"));
 
@@ -303,7 +313,7 @@ export function openGoalEditorSheet(ctx: UiContext, existing?: Goal): void {
           goal_type = { kind: "timer", seconds: mins * 60 };
         } else if (goalTypeKind === "counter") {
           const cnt = Math.max(1, Number(body.querySelector<HTMLInputElement>("#gTypeCnt")!.value) || 1);
-          goal_type = { kind: "counter", count: cnt };
+          goal_type = { kind: "counter", count: cnt, manual: manualBtn.classList.contains("is-on") };
         } else if (goalTypeKind === "checklist") {
           goal_type = { kind: "checklist" };
         }
@@ -730,6 +740,8 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
   );
   const monthDaysStr =
     existing?.rule.kind === "days_of_month" ? existing.rule.days.join(", ") : "1, 15";
+  const monthLastDay =
+    existing?.rule.kind === "days_of_month" ? Boolean(existing.rule.last_day) : false;
   const yearDatesStr =
     existing?.rule.kind === "days_of_year"
       ? existing.rule.dates.map((d) => `${d.month}-${d.day}`).join(", ")
@@ -772,8 +784,15 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
       </div>
 
       <div class="field" id="rDomBox" style="display:${ruleKind === "days_of_month" ? "flex" : "none"};">
-        <label class="field-label" for="rDom">每月日期（1-31，逗号分隔）</label>
-        <input class="inp" id="rDom" value="${esc(monthDaysStr)}" />
+        <label class="field-label" for="rDom">每月日期（1-31，逗号分隔，仅月末可留空）</label>
+        <input class="inp" id="rDom" value="${esc(monthDaysStr)}" placeholder="如：1, 15" />
+        <div class="set-row" style="padding:8px 2px 2px; border:none;">
+          <div>
+            <div style="font-size:13px;">包含每月末（最后一天）</div>
+            <div class="sec-sub">自动适配 28 / 29 / 30 / 31 日，适合月度账单</div>
+          </div>
+          <button type="button" class="sw ${monthLastDay ? "is-on" : ""}" id="rDomLastDay"></button>
+        </div>
       </div>
 
       <div class="field" id="rDoyBox" style="display:${ruleKind === "days_of_year" ? "flex" : "none"};">
@@ -826,6 +845,9 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
         });
       });
 
+      const lastDayBtn = body.querySelector<HTMLButtonElement>("#rDomLastDay")!;
+      lastDayBtn.addEventListener("click", () => lastDayBtn.classList.toggle("is-on"));
+
       const impBtn = body.querySelector<HTMLButtonElement>("#rImp")!;
       impBtn.addEventListener("click", () => impBtn.classList.toggle("is-on"));
 
@@ -852,11 +874,12 @@ export function openRepeatingEditorSheet(ctx: UiContext, existing?: Repeating): 
             .value.split(/[,，\s]+/)
             .map((s) => Number(s.trim()))
             .filter((n) => Number.isInteger(n) && n >= 1 && n <= 31);
-          if (!days.length) {
-            ctx.toast("请输入有效的每月日期（1-31）");
+          const last_day = lastDayBtn.classList.contains("is-on");
+          if (!days.length && !last_day) {
+            ctx.toast("请输入有效的每月日期（1-31）或开启「包含每月末」");
             return;
           }
-          rule = { kind: "days_of_month", days };
+          rule = { kind: "days_of_month", days, last_day };
         } else if (ruleKind === "days_of_year") {
           const dates = body
             .querySelector<HTMLInputElement>("#rDoy")!

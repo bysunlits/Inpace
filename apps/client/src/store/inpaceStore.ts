@@ -30,6 +30,7 @@ import type {
   ResumeRequest,
   RolloverOutcome,
   SnapshotResponse,
+  StarterTemplateResponse,
   StreamEvent,
   SwitchRequest,
   TaskMutationResponse,
@@ -380,6 +381,16 @@ export class InpaceStore {
     });
   }
 
+  async updateInterval(
+    intervalId: string,
+    req: { note?: string; time_ms?: number },
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.updateInterval(intervalId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
   // --- Goals ---
 
   async createGoal(req: CreateGoalRequest): Promise<SnapshotResponse> {
@@ -406,6 +417,23 @@ export class InpaceStore {
   async overrideGoal(goalId: string, completed: boolean | null): Promise<SnapshotResponse> {
     return this.runWrite(async () => {
       await this.api.overrideGoal(goalId, completed);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async adjustGoalCounter(
+    goalId: string,
+    req: { delta?: number; value?: number },
+  ): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.adjustGoalCounter(goalId, req);
+      return this.refreshSnapshot();
+    });
+  }
+
+  async overrideSmallTasks(completed: boolean | null): Promise<SnapshotResponse> {
+    return this.runWrite(async () => {
+      await this.api.overrideSmallTasks(completed);
       return this.refreshSnapshot();
     });
   }
@@ -642,6 +670,14 @@ export class InpaceStore {
   async triggerRollover(): Promise<RolloverOutcome> {
     return this.runWrite(async () => {
       const res = await this.api.triggerRollover();
+      await this.refreshSnapshot();
+      return res;
+    });
+  }
+
+  async applyStarterTemplate(): Promise<StarterTemplateResponse> {
+    return this.runWrite(async () => {
+      const res = await this.api.applyStarterTemplate();
       await this.refreshSnapshot();
       return res;
     });

@@ -37,10 +37,19 @@ pub fn build_snapshot(conn: &Connection, now_ms: i64) -> Result<SnapshotResponse
     let day_usage = rules::aggregate_usage(&day_spans, day_start_ms, day_end_ms);
     let lifetime_tasks = intervals::task_lifetime_tracked_secs(conn, now_ms)?;
 
+    let day_key = logical_day.to_string();
+    let small_tasks_secs_today = (day_usage.small_tasks.duration_ms.max(0) / 1000) as u64;
+    let small_tasks_manual_override = goals::get_builtin_override(conn, "small_tasks", &day_key)?;
+    let small_tasks_completed = small_tasks_manual_override
+        .unwrap_or_else(|| cfg.small_tasks_daily_goal_secs.is_some_and(|t| small_tasks_secs_today >= t));
+
     let builtin = BuiltinContainersView {
         free_time_secs_today: (day_usage.free_time.duration_ms.max(0) / 1000) as u64,
-        small_tasks_secs_today: (day_usage.small_tasks.duration_ms.max(0) / 1000) as u64,
+        small_tasks_secs_today,
         break_secs_today: (day_usage.break_time.duration_ms.max(0) / 1000) as u64,
+        small_tasks_target_secs: cfg.small_tasks_daily_goal_secs,
+        small_tasks_manual_override,
+        small_tasks_completed,
     };
 
     let goal_views = goals::list_views(conn, now_ms)?;
@@ -77,7 +86,7 @@ pub fn build_snapshot(conn: &Connection, now_ms: i64) -> Result<SnapshotResponse
     Ok(SnapshotResponse {
         state_version,
         server_now_ms: now_ms,
-        logical_date: logical_day.to_string(),
+        logical_date: day_key,
         day_start_ms,
         day_end_ms,
         active,
@@ -144,10 +153,54 @@ pub fn build_stats(
     all: bool,
     now_ms: i64,
 ) -> Result<StatsResponse> {
+    use inpace_core::{api::NoteStatsEntry, model::IntervalTarget};
+    use std::collections::HashMap;
+
     let state_version = db::read_state_version(conn)?;
     let (from, to) = resolve_range(conn, from_ms, to_ms, all, now_ms)?;
     let spans = intervals::spans_in_range(conn, from, to, now_ms)?;
     let usage = rules::aggregate_usage(&spans, from, to);
+
+    // Aggregate per-note breakdown for each target (useful for Work sub-tasks & SmallTasks errands).
+    let mut note_acc: HashMap<(String, Option<String>), HashMap<String, (i64, u32)>> = HashMap::new();
+    for sp in &spans {
+        let trimmed = sp.interval.note.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = match &sp.interval.target {
+            IntervalTarget::Goal { goal_id } => ("goal".to_owned(), Some(goal_id.0.clone())),
+            IntervalTarget::Task { task_id } => ("task".to_owned(), Some(task_id.0.clone())),
+            IntervalTarget::SmallTasks => ("small_tasks".to_owned(), None),
+            IntervalTarget::FreeTime => ("free_time".to_owned(), None),
+            IntervalTarget::Break { .. } => ("break".to_owned(), None),
+        };
+        let entry = note_acc
+            .entry(key)
+            .or_default()
+            .entry(trimmed.to_owned())
+            .or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(sp.duration_ms);
+        entry.1 = entry.1.saturating_add(1);
+    }
+
+    let collect_notes =
+        |kind: &str, id: Option<&str>, map: &HashMap<(String, Option<String>), HashMap<String, (i64, u32)>>| -> Vec<NoteStatsEntry> {
+            let Some(by_note) = map.get(&(kind.to_owned(), id.map(str::to_owned))) else {
+                return Vec::new();
+            };
+            let mut list: Vec<NoteStatsEntry> = by_note
+                .iter()
+                .map(|(note, (dur_ms, count))| NoteStatsEntry {
+                    note: note.clone(),
+                    duration_secs: ((*dur_ms).max(0) / 1000) as u64,
+                    count: *count,
+                })
+                .collect();
+            list.sort_by(|a, b| b.duration_secs.cmp(&a.duration_secs).then_with(|| a.note.cmp(&b.note)));
+            list.truncate(30);
+            list
+        };
 
     let mut entries = Vec::new();
     let mut total_tracked_secs = 0u64;
@@ -155,51 +208,61 @@ pub fn build_stats(
     for (goal_id, u) in usage.goals {
         let secs = (u.duration_ms.max(0) / 1000) as u64;
         total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        let notes = collect_notes("goal", Some(&goal_id.0), &note_acc);
         entries.push(TargetStatsEntry {
             target_kind: "goal".to_owned(),
             target_id: Some(goal_id.0),
             duration_secs: secs,
             launch_count: u.launch_count,
+            notes,
         });
     }
     for (task_id, u) in usage.tasks {
         let secs = (u.duration_ms.max(0) / 1000) as u64;
         total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        let notes = collect_notes("task", Some(&task_id.0), &note_acc);
         entries.push(TargetStatsEntry {
             target_kind: "task".to_owned(),
             target_id: Some(task_id.0),
             duration_secs: secs,
             launch_count: u.launch_count,
+            notes,
         });
     }
     if usage.small_tasks.duration_ms > 0 || usage.small_tasks.launch_count > 0 {
         let secs = (usage.small_tasks.duration_ms.max(0) / 1000) as u64;
         total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        let notes = collect_notes("small_tasks", None, &note_acc);
         entries.push(TargetStatsEntry {
             target_kind: "small_tasks".to_owned(),
             target_id: None,
             duration_secs: secs,
             launch_count: usage.small_tasks.launch_count,
+            notes,
         });
     }
     if usage.free_time.duration_ms > 0 || usage.free_time.launch_count > 0 {
         let secs = (usage.free_time.duration_ms.max(0) / 1000) as u64;
         total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        let notes = collect_notes("free_time", None, &note_acc);
         entries.push(TargetStatsEntry {
             target_kind: "free_time".to_owned(),
             target_id: None,
             duration_secs: secs,
             launch_count: usage.free_time.launch_count,
+            notes,
         });
     }
     if usage.break_time.duration_ms > 0 || usage.break_time.launch_count > 0 {
         let secs = (usage.break_time.duration_ms.max(0) / 1000) as u64;
         total_tracked_secs = total_tracked_secs.saturating_add(secs);
+        let notes = collect_notes("break", None, &note_acc);
         entries.push(TargetStatsEntry {
             target_kind: "break".to_owned(),
             target_id: None,
             duration_secs: secs,
             launch_count: usage.break_time.launch_count,
+            notes,
         });
     }
 

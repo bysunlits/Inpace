@@ -372,10 +372,12 @@ export class RecordsController {
     }
 
     interface Row {
+      key: string;
       name: string;
       secs: number;
       cnt: number;
       color: string;
+      notes: { note: string; duration_secs: number; count: number }[];
     }
 
     const goalRows: Row[] = [];
@@ -384,43 +386,55 @@ export class RecordsController {
 
     for (const entry of stats.entries) {
       if (entry.duration_secs <= 0 && entry.launch_count === 0) continue;
+      const notes = entry.notes ?? [];
+      const key = `${entry.target_kind}_${entry.target_id ?? "sys"}`;
       if (entry.target_kind === "goal") {
         const idx = snap.goals.findIndex((g) => g.goal.id === entry.target_id);
         const g = idx >= 0 ? snap.goals[idx].goal : null;
         goalRows.push({
+          key,
           name: g ? g.name : "已删除目标",
           secs: entry.duration_secs,
           cnt: entry.launch_count,
           color: resolveGoalColor(g?.color, Math.max(0, idx)),
+          notes,
         });
       } else if (entry.target_kind === "task") {
         const t = entry.target_id ? findTaskById(snap, entry.target_id) : null;
         taskRows.push({
+          key,
           name: t ? t.title : "独立任务",
           secs: entry.duration_secs,
           cnt: entry.launch_count,
           color: COLOR_SKY,
+          notes,
         });
       } else if (entry.target_kind === "small_tasks") {
         taskRows.push({
+          key,
           name: "零碎待办",
           secs: entry.duration_secs,
           cnt: entry.launch_count,
           color: COLOR_SAND,
+          notes,
         });
       } else if (entry.target_kind === "break") {
         otherRows.push({
+          key,
           name: "休息",
           secs: entry.duration_secs,
           cnt: entry.launch_count,
           color: COLOR_MIST,
+          notes,
         });
       } else if (entry.target_kind === "free_time") {
         otherRows.push({
+          key,
           name: "自由时间",
           secs: entry.duration_secs,
           cnt: entry.launch_count,
           color: COLOR_SAGE,
+          notes,
         });
       }
     }
@@ -428,6 +442,9 @@ export class RecordsController {
     const totalGoalSecs = goalRows.reduce((a, b) => a + b.secs, 0);
     const totalTaskSecs = taskRows.reduce((a, b) => a + b.secs, 0);
     const allMax = Math.max(...[...goalRows, ...taskRows, ...otherRows].map((r) => r.secs), 1);
+
+    const fmtCompactSec = (secs: number) =>
+      secs < 60 ? `${secs}s` : fmtMins(Math.round(secs / 60));
 
     const renderGroup = (title: string, sub: string, list: Row[], emptyText: string) => `
       <div class="sec-title" style="margin-top:4px;"><span>${esc(title)}</span><span class="sec-sub">${esc(sub)}</span></div>
@@ -437,14 +454,38 @@ export class RecordsController {
             ? list
                 .map((r) => {
                   const pct = Math.max(3, Math.round((r.secs / allMax) * 100));
-                  const minsLabel = r.secs < 60 ? `${r.secs}s` : fmtMins(Math.round(r.secs / 60));
+                  const minsLabel = fmtCompactSec(r.secs);
+                  const hasNotes = r.notes.length > 0;
                   return `
-                    <div class="stat-row">
+                    <div class="stat-row ${hasNotes ? "stat-row--expandable" : ""}" ${hasNotes ? `data-stat-toggle="${esc(r.key)}"` : ""}>
                       <div class="stat-head">
-                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(r.name)}</span>
+                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:flex; align-items:center; gap:6px;">
+                          <span>${esc(r.name)}</span>
+                          ${hasNotes ? `<span class="badge">${r.notes.length} 备注 ⌄</span>` : ""}
+                        </span>
                         <span style="font-family:var(--font-mono); font-size:12px; color:var(--ink-2); flex-shrink:0;">${minsLabel} · ${r.cnt}次</span>
                       </div>
                       <div class="stat-track"><i style="width:${pct}%; background:${r.color || COLOR_JADE};"></i></div>
+                      ${
+                        hasNotes
+                          ? `
+                        <div class="stat-notes" data-stat-notes="${esc(r.key)}" style="display:none;">
+                          ${r.notes
+                            .map((n) => {
+                              const nPct =
+                                r.secs > 0 ? Math.max(1, Math.round((n.duration_secs / r.secs) * 100)) : 0;
+                              return `
+                                <div class="stat-note-row">
+                                  <span class="stat-note-text">${esc(n.note)}</span>
+                                  <span class="stat-note-val">${fmtCompactSec(n.duration_secs)} (${nPct}%)</span>
+                                </div>
+                              `;
+                            })
+                            .join("")}
+                        </div>
+                      `
+                          : ""
+                      }
                     </div>
                   `;
                 })
@@ -478,6 +519,17 @@ export class RecordsController {
 
     mainEl.querySelector("#recCustEdit")?.addEventListener("click", () => {
       this.openCustomRangeSheet(ctx);
+    });
+
+    mainEl.querySelectorAll<HTMLElement>("[data-stat-toggle]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const key = row.dataset.statToggle!;
+        const box = mainEl.querySelector<HTMLElement>(`[data-stat-notes="${CSS.escape(key)}"]`);
+        if (!box) return;
+        const open = box.style.display !== "none";
+        box.style.display = open ? "none" : "flex";
+        row.classList.toggle("is-open", !open);
+      });
     });
   }
 }

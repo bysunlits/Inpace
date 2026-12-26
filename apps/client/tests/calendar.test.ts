@@ -137,6 +137,16 @@ describe("Tasks calendar date resolution and formatting", () => {
     expect(repeatingMatchesDate(rep, "2026-12-28")).toBe(true);
     expect(repeatingMatchesDate(rep, "2026-12-29")).toBe(false);
 
+    const monthEnd: Repeating = {
+      ...rep,
+      id: "r-2",
+      rule: { kind: "days_of_month", days: [], last_day: true },
+    };
+    expect(repeatingMatchesDate(monthEnd, "2026-02-28")).toBe(true);
+    expect(repeatingMatchesDate(monthEnd, "2026-02-27")).toBe(false);
+    expect(repeatingMatchesDate(monthEnd, "2024-02-29")).toBe(true);
+    expect(repeatingMatchesDate(monthEnd, "2026-04-30")).toBe(true);
+
     // 2026-12-24 04:00:00 Asia/Shanghai == 2026-12-23T20:00:00Z
     expect(logicalDayStartMs("2026-12-24", "Asia/Shanghai", 4 * 3600)).toBe(
       Date.parse("2026-12-23T20:00:00Z"),
