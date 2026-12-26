@@ -1,3 +1,13 @@
+import {
+  getAndroidBackgroundStatus,
+  openAndroidAppSettings,
+  requestAndroidBatteryExemption,
+  requestAndroidExactAlarmPermission,
+  requestAndroidNotificationPermission,
+  setAndroidKeepAliveEnabled,
+  setAndroidWakeLockEnabled,
+  syncAndroidKeepAlive,
+} from "../platform/androidBackground";
 import { openExternalUri } from "../platform/config";
 import type { DefaultTaskTimer } from "../types/inpace";
 import type { MoreSegment, UiContext } from "./context";
@@ -348,6 +358,86 @@ export function renderMoreView(
     `Priority ≥ ${s.calendar_importance_threshold}`,
   );
 
+  const bg = getAndroidBackgroundStatus();
+  const bgReady =
+    bg.keepAliveEnabled && bg.ignoringBatteryOptimizations && bg.notificationsGranted;
+  const androidBgSection = bg.isAndroid
+    ? `
+    <div class="sec-title">
+      <span>后台高优先级运行</span>
+      <span class="badge ${bgReady ? "badge--jade" : "badge--sand"}">${bgReady ? "高优先级已就绪" : "建议开启权限"}</span>
+    </div>
+    <div class="card-list glass">
+      <div class="set-row">
+        <div style="min-width:0; padding-right:10px;">
+          <div style="font-size:13px; font-weight:500;">
+            前台常驻保活服务
+            ${bg.keepAliveRunning ? `<span class="badge badge--jade" style="margin-left:4px;">运行中</span>` : ""}
+          </div>
+          <div class="sec-sub">提升进程至前台服务优先级，状态栏实时计时防系统查杀</div>
+        </div>
+        <button type="button" class="sw ${bg.keepAliveEnabled ? "is-on" : ""}" id="bgKeepAlive" aria-label="前台常驻保活服务"></button>
+      </div>
+
+      <div class="set-row">
+        <div style="min-width:0; padding-right:10px;">
+          <div style="font-size:13px; font-weight:500;">防休眠断连增强 (WakeLock)</div>
+          <div class="sec-sub">后台轻度保持 CPU 唤醒，防止部分机型休眠切断同步（略增耗电）</div>
+        </div>
+        <button type="button" class="sw ${bg.wakeLockEnabled ? "is-on" : ""}" id="bgWakeLock" aria-label="防休眠断连增强"></button>
+      </div>
+
+      <div class="set-row">
+        <div style="min-width:0; padding-right:10px;">
+          <div style="font-size:13px; font-weight:500;">忽略电池优化</div>
+          <div class="sec-sub">允许应用在 Doze 低电耗模式下无限制持续运行</div>
+        </div>
+        ${
+          bg.ignoringBatteryOptimizations
+            ? `<span class="badge badge--jade">已豁免</span>`
+            : `<button class="chip-btn is-on" id="bgBattery" type="button">一键申请</button>`
+        }
+      </div>
+
+      <div class="set-row">
+        <div style="min-width:0; padding-right:10px;">
+          <div style="font-size:13px; font-weight:500;">通知栏实时计时</div>
+          <div class="sec-sub">在通知栏常驻展示当前计时与到时提醒</div>
+        </div>
+        ${
+          bg.notificationsGranted
+            ? `<span class="badge badge--jade">已授权</span>`
+            : `<button class="chip-btn is-on" id="bgNotif" type="button">去授权</button>`
+        }
+      </div>
+
+      ${
+        bg.sdkInt >= 31
+          ? `
+      <div class="set-row">
+        <div style="min-width:0; padding-right:10px;">
+          <div style="font-size:13px; font-weight:500;">精准到时提醒</div>
+          <div class="sec-sub">允许系统按秒精准触发倒计时结束通知</div>
+        </div>
+        ${
+          bg.exactAlarmGranted
+            ? `<span class="badge badge--jade">已开启</span>`
+            : `<button class="chip-btn" id="bgAlarm" type="button">去开启</button>`
+        }
+      </div>
+      `
+          : ""
+      }
+
+      <div class="set-row">
+        <button class="btn-glass" id="bgAppSettings" type="button" style="width:100%;">
+          打开系统应用设置（自启动 / 省电策略设为无限制）
+        </button>
+      </div>
+    </div>
+  `
+    : "";
+
   container.innerHTML = `
     <div class="sec-title"><span>服务器连接</span></div>
     <div class="card-list glass">
@@ -359,6 +449,8 @@ export function renderMoreView(
         <button class="chip-btn is-on" id="mConnEdit" type="button">配置</button>
       </div>
     </div>
+
+    ${androidBgSection}
 
     <div class="sec-title"><span>时间流与计时策略</span></div>
     <div class="card-list glass">
@@ -430,6 +522,60 @@ export function renderMoreView(
   container.querySelector("#mConnEdit")?.addEventListener("click", () => {
     ctx.openConnectionSetup();
   });
+
+  if (bg.isAndroid) {
+    container.querySelector("#bgKeepAlive")?.addEventListener("click", () => {
+      const next = !bg.keepAliveEnabled;
+      setAndroidKeepAliveEnabled(next);
+      if (next) {
+        syncAndroidKeepAlive(snap, st.clockOffsetMs, ctx.getFocusedSmallTaskId());
+        if (!bg.notificationsGranted) {
+          requestAndroidNotificationPermission();
+          ctx.toast("已开启后台保活，请授予通知权限以显示实时计时");
+        } else {
+          ctx.toast("已开启前台常驻保活服务");
+        }
+      } else {
+        ctx.toast("已关闭前台常驻保活服务");
+      }
+      renderMoreView(container, segment, ctx);
+    });
+
+    container.querySelector("#bgWakeLock")?.addEventListener("click", () => {
+      const next = !bg.wakeLockEnabled;
+      setAndroidWakeLockEnabled(next);
+      if (bg.keepAliveEnabled) {
+        syncAndroidKeepAlive(snap, st.clockOffsetMs, ctx.getFocusedSmallTaskId());
+      }
+      ctx.toast(next ? "已开启防休眠断连增强" : "已关闭防休眠断连增强");
+      renderMoreView(container, segment, ctx);
+    });
+
+    container.querySelector("#bgBattery")?.addEventListener("click", () => {
+      const ok = requestAndroidBatteryExemption();
+      if (!ok) {
+        ctx.toast("请在系统应用设置中将电池策略设为「无限制」");
+      }
+    });
+
+    container.querySelector("#bgNotif")?.addEventListener("click", () => {
+      requestAndroidNotificationPermission();
+    });
+
+    container.querySelector("#bgAlarm")?.addEventListener("click", () => {
+      const ok = requestAndroidExactAlarmPermission();
+      if (!ok) {
+        ctx.toast("请在系统应用设置中开启精准闹钟权限");
+      }
+    });
+
+    container.querySelector("#bgAppSettings")?.addEventListener("click", () => {
+      const ok = openAndroidAppSettings();
+      if (!ok) {
+        ctx.toast("无法打开系统应用设置页");
+      }
+    });
+  }
 
   container.querySelector("#sOff")?.addEventListener("click", () => {
     if (!ctx.canWrite()) return;

@@ -104,14 +104,11 @@ jobs:
           npm ci
           npm test
 
-      - name: Initialize Tauri Android project and configure SDK 36
+      - name: Initialize Tauri Android project and apply background overlay
         working-directory: apps/client
         run: |
           npx tauri android init --ci
-          GRADLE_FILE="src-tauri/gen/android/app/build.gradle.kts"
-          sed -i 's/compileSdk = [0-9]\+/compileSdk = 36/' "$GRADLE_FILE"
-          sed -i 's/targetSdk = [0-9]\+/targetSdk = 36/' "$GRADLE_FILE"
-          sed -i 's/manifestPlaceholders\["usesCleartextTraffic"\] = "false"/manifestPlaceholders["usesCleartextTraffic"] = "true"/' "$GRADLE_FILE"
+          bash src-tauri/android-overlay/apply-android-overlay.sh
 
       - name: Build unsigned release APK (arm64-v8a)
         working-directory: apps/client

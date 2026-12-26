@@ -1,4 +1,6 @@
 import { ConflictError, InpaceApiClient, OfflineError, UnauthorizedError } from "../api/client";
+import wallpaperUrl from "../assets/wallpaper.webp";
+import { syncAndroidKeepAlive } from "../platform/androidBackground";
 import {
   hasSavedConnectionConfig,
   loadConnectionConfig,
@@ -89,11 +91,11 @@ export class InpaceApp {
 
   mount(): void {
     this.root.innerHTML = `
-      <div class="wallpaper" aria-hidden="true">
-        <img src="/wallpaper.webp" alt="" />
-      </div>
-
       <div class="shell" id="shell">
+        <div class="wallpaper" aria-hidden="true">
+          <img src="${wallpaperUrl}" alt="" />
+        </div>
+
         <div class="safe-top"></div>
 
         <div class="conn-bar" id="connBar" role="alert">
@@ -285,6 +287,8 @@ export class InpaceApp {
   private setFocusedSmallTaskId(taskId: string | null): void {
     this.focusedSmallTaskId = taskId;
     saveFocusedSmallTaskId(taskId);
+    const st = this.store.getState();
+    syncAndroidKeepAlive(st.snapshot, st.clockOffsetMs, this.focusedSmallTaskId);
     if (this.tab === "home") {
       renderHomeView(this.homeEl, this.ctx());
     }
@@ -316,6 +320,9 @@ export class InpaceApp {
         `已开始处理：${task.title}`,
       );
     }
+
+    const latest = this.store.getState();
+    syncAndroidKeepAlive(latest.snapshot, latest.clockOffsetMs, this.focusedSmallTaskId);
 
     if (jumpHome) {
       this.switchTab("home");
@@ -515,6 +522,14 @@ export class InpaceApp {
     window.addEventListener("pageshow", () => {
       this.store.handleResume(false);
     });
+    window.addEventListener("inpace:android-resume", () => {
+      const st = this.store.getState();
+      syncAndroidKeepAlive(st.snapshot, st.clockOffsetMs, this.focusedSmallTaskId);
+      this.store.handleResume(false);
+      if (this.tab === "more" && this.moreSeg === "settings") {
+        renderMoreView(this.moreBodyEl, this.moreSeg, this.ctx());
+      }
+    });
   }
 
   private onStoreChange(state: InpaceStoreState): void {
@@ -524,6 +539,7 @@ export class InpaceApp {
       this.lastRenderedVersion = snap.state_version;
       this.records.invalidateCaches();
       this.overdueAnnouncedIntervalId = null;
+      syncAndroidKeepAlive(snap, state.clockOffsetMs, this.focusedSmallTaskId);
     }
     this.renderCurrentTab();
   }
@@ -819,17 +835,20 @@ export class InpaceApp {
 
   private startClockLoop(): void {
     const tick = () => {
-      const snap = this.store.getState().snapshot;
-      if (snap && this.tab === "home") {
+      const st = this.store.getState();
+      const snap = st.snapshot;
+      if (snap) {
         const proj = this.store.getProjectedActiveTimer();
         if (proj) {
           const digits = formatProjectedDigits(proj);
-          const el = this.homeEl.querySelector("#hDigits");
-          if (el && digits.text !== this.lastDigitText) {
-            el.textContent = digits.text;
-            this.lastDigitText = digits.text;
+          if (this.tab === "home") {
+            const el = this.homeEl.querySelector("#hDigits");
+            if (el && digits.text !== this.lastDigitText) {
+              el.textContent = digits.text;
+              this.lastDigitText = digits.text;
+            }
           }
-          // Smoothly transition Hero card to amber Overdue tone at 00:00 without stopping!
+          // Smoothly transition Hero card and Android status-bar chronometer to Overdue at 00:00 without stopping!
           if (
             digits.isOverdue &&
             snap.active.interval.timer_state.kind === "timer" &&
@@ -838,7 +857,10 @@ export class InpaceApp {
             this.overdueAnnouncedIntervalId = snap.active.interval.id;
             const meta = describeIntervalTarget(snap.active.interval.target, snap);
             this.toast(`「${meta.title}」已到时，正向累计超时`);
-            renderHomeView(this.homeEl, this.ctx());
+            syncAndroidKeepAlive(snap, st.clockOffsetMs, this.focusedSmallTaskId);
+            if (this.tab === "home") {
+              renderHomeView(this.homeEl, this.ctx());
+            }
           }
         }
       }
