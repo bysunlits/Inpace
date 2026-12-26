@@ -94,6 +94,35 @@ export function clearConnectionConfig(): void {
   localStorage.removeItem(STORAGE_KEY);
 }
 
+const FOCUSED_SMALL_TASK_KEY = "inpace.focusedSmallTaskId.v1";
+
+export function loadFocusedSmallTaskId(): string | null {
+  if (typeof localStorage === "undefined") {
+    return null;
+  }
+  try {
+    const val = localStorage.getItem(FOCUSED_SMALL_TASK_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveFocusedSmallTaskId(taskId: string | null): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    if (taskId && taskId.trim()) {
+      localStorage.setItem(FOCUSED_SMALL_TASK_KEY, taskId.trim());
+    } else {
+      localStorage.removeItem(FOCUSED_SMALL_TASK_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode restrictions.
+  }
+}
+
 /**
  * Opens an external app URI / deep link (Android Tauri uses `@tauri-apps/plugin-opener`,
  * falling back to `window.open` when running outside Tauri).

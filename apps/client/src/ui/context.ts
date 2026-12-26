@@ -50,6 +50,10 @@ export interface UiContext {
   openRepeatingEditor: (repeating?: Repeating) => void;
   openNoteEditor: (note?: Note) => void;
   openShortcutEditor: (shortcut?: Shortcut) => void;
+  getFocusedSmallTaskId: () => string | null;
+  setFocusedSmallTaskId: (taskId: string | null) => void;
+  openSmallTaskPicker: (opts?: { switchIfNotActive?: boolean; jumpHome?: boolean }) => void;
+  startSmallTaskFocus: (taskId: string, jumpHome?: boolean) => Promise<void>;
   refreshRecordsView: (opts?: { scrollToDate?: string | false; forceFetch?: boolean }) => void;
 }
 

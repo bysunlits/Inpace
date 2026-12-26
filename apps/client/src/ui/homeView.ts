@@ -160,28 +160,61 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
 
       ${
         active.target.kind === "small_tasks"
-          ? `
-        <div class="hero-inline-panel">
-          ${
-            snap.small_tasks.length
-              ? snap.small_tasks
-                  .map(
-                    (tv) => `
-                  <div class="inline-item">
-                    <button class="chk" data-ism="${esc(tv.task.id)}" type="button" data-w="1"></button>
-                    <span style="font-size:13px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(tv.task.title)}</span>
-                    ${tv.task.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
+          ? (() => {
+              const allSmallOpen = [
+                ...snap.small_tasks,
+                ...snap.other_tasks.filter(
+                  (tv) => tv.task.status === "open" && !tv.task.is_important,
+                ),
+              ];
+              const savedId = ctx.getFocusedSmallTaskId();
+              let focused = savedId
+                ? allSmallOpen.find((tv) => tv.task.id === savedId) ?? null
+                : null;
+              if (!focused && active.note.trim()) {
+                focused =
+                  allSmallOpen.find((tv) => tv.task.title === active.note.trim()) ?? null;
+              }
+              const totalCount = snap.small_tasks.length;
+              if (focused) {
+                const ft = focused.task;
+                const fSched = fmtTaskSchedule(ft, tz, snap.logical_date);
+                return `
+                  <div class="hero-inline-panel">
+                    <div class="hero-focus-row">
+                      <button class="chk" data-ism="${esc(ft.id)}" type="button" data-w="1" aria-label="完成当前零碎待办"></button>
+                      <button class="hero-focus-body" id="hFocusEdit" data-fe="${esc(ft.id)}" type="button">
+                        <div class="hero-focus-eyebrow">当前处理</div>
+                        <div class="hero-focus-title">${esc(ft.title)}</div>
+                        ${
+                          fSched || ft.source.kind === "calendar"
+                            ? `<div class="task-sub">
+                                ${fSched ? `<span>${esc(fSched)}</span>` : ""}
+                                ${ft.source.kind === "calendar" ? `<span class="badge badge--mist">日历</span>` : ""}
+                              </div>`
+                            : ""
+                        }
+                      </button>
+                      <button class="chip-btn is-on" id="hPickSmall" type="button" data-w="1">切换${totalCount > 1 ? ` (${totalCount})` : ""}</button>
+                    </div>
                   </div>
-                `,
-                  )
-                  .join("")
-              : `<span style="font-size:12px; color:var(--ink-3);">零碎待办已清空</span>`
-          }
-          <div>
-            <button class="chip-btn" id="hAddSmall" type="button" data-w="1">+ 记一条零碎待办</button>
-          </div>
-        </div>
-      `
+                `;
+              }
+              return `
+                <div class="hero-inline-panel">
+                  <div class="hero-focus-empty">
+                    <span class="sec-sub">${
+                      totalCount > 0 ? "尚未选定当前处理的任务" : "今日零碎待办已清空"
+                    }</span>
+                    ${
+                      totalCount > 0
+                        ? `<button class="chip-btn is-on" id="hPickSmall" type="button" data-w="1">选择任务 (${totalCount})</button>`
+                        : `<button class="chip-btn" id="hAddSmall" type="button" data-w="1">+ 记一条</button>`
+                    }
+                  </div>
+                </div>
+              `;
+            })()
           : ""
       }
     </div>
@@ -230,7 +263,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
                 <div class="task-name">${esc(t.title)}</div>
                 <div class="task-sub zen-hide">
                   ${sched ? `<span>${esc(sched)}</span>` : ""}
-                  ${t.source.kind === "calendar" ? `<span class="badge">日历</span>` : ""}
+                  ${t.source.kind === "calendar" ? `<span class="badge badge--mist">日历</span>` : ""}
                   ${t.paused_snapshot ? `<span class="badge badge--mist">${esc(fmtTimerStateBrief(t.paused_snapshot.timer_state))}</span>` : ""}
                   ${tv.tracked_secs_total > 0 ? `<span class="badge badge--jade">已记 ${fmtSecsCompact(tv.tracked_secs_total)}</span>` : ""}
                   ${sc ? `<span class="badge">↗ ${esc(sc.name)}</span>` : ""}
@@ -246,7 +279,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         <button class="task-body" id="homeSmallTasksRow" type="button" data-w="1">
           <div class="task-name">零碎待办</div>
           <div class="task-sub zen-hide">
-            <span>${snap.small_tasks.length} 项待处理 · 点击切入并展开勾选</span>
+            <span>${snap.small_tasks.length} 项待处理 · 点击选择一项开始</span>
             ${snap.builtin.small_tasks_secs_today > 0 ? `<span class="badge">今日 ${fmtMins(Math.round(snap.builtin.small_tasks_secs_today / 60))}</span>` : ""}
           </div>
         </button>
@@ -352,9 +385,24 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
   });
 
   container.querySelectorAll<HTMLButtonElement>("[data-ism]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      void ctx.completeTaskWithConflict(btn.dataset.ism!, false);
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.ism!;
+      await ctx.completeTaskWithConflict(id, false);
+      if (ctx.getFocusedSmallTaskId() === id) {
+        ctx.setFocusedSmallTaskId(null);
+      }
     });
+  });
+
+  container.querySelector("#hFocusEdit")?.addEventListener("click", (e) => {
+    const id = (e.currentTarget as HTMLElement).dataset.fe;
+    if (!id) return;
+    const t = findTaskById(snap, id);
+    if (t) ctx.openTaskEditor({ task: t });
+  });
+
+  container.querySelector("#hPickSmall")?.addEventListener("click", () => {
+    ctx.openSmallTaskPicker({ switchIfNotActive: false, jumpHome: false });
   });
 
   container.querySelector("#hAddSmall")?.addEventListener("click", () => {
@@ -466,7 +514,11 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
 
   // Home Tasks
   container.querySelector("#homeSmallTasksRow")?.addEventListener("click", () => {
-    void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已切入：零碎待办");
+    if (snap.small_tasks.length > 0) {
+      ctx.openSmallTaskPicker({ switchIfNotActive: true, jumpHome: false });
+    } else {
+      void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已切入：零碎待办");
+    }
   });
 
   container.querySelectorAll<HTMLButtonElement>("[data-tc]").forEach((btn) => {

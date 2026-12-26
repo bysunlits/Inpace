@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { CalendarMarker, Repeating, Task } from "../src/types/inpace";
 import {
+  fmtShortMonthDay,
   fmtTaskSchedule,
   logicalDayStartMs,
   markerMatchesDate,
   repeatingMatchesDate,
   taskCalendarDate,
 } from "../src/ui/format";
+import { buildCentered7Days } from "../src/ui/tasksView";
 
 function baseTask(partial: Partial<Task> = {}): Task {
   return {
@@ -63,6 +65,29 @@ describe("Tasks calendar date resolution and formatting", () => {
     });
     expect(taskCalendarDate(calTodo, "Asia/Shanghai", "2026-12-24")).toBe("2026-12-28");
     expect(fmtTaskSchedule(calTodo, "Asia/Shanghai", "2026-12-24")).toBe("12月28日 · 全天");
+    expect(fmtShortMonthDay("2027-01-03", "2026-12-26")).toBe("2027年1月3日");
+    expect(fmtShortMonthDay("2026-12-31", "2026-12-26")).toBe("12月31日");
+  });
+
+  it("builds a centered 7-day calendar window (-3..+3 around today, including year boundary)", () => {
+    expect(buildCentered7Days("2026-12-26")).toEqual([
+      "2026-12-23",
+      "2026-12-24",
+      "2026-12-25",
+      "2026-12-26",
+      "2026-12-27",
+      "2026-12-28",
+      "2026-12-29",
+    ]);
+    expect(buildCentered7Days("2026-12-31")).toEqual([
+      "2026-12-28",
+      "2026-12-29",
+      "2026-12-30",
+      "2026-12-31",
+      "2027-01-01",
+      "2027-01-02",
+      "2027-01-03",
+    ]);
   });
 
   it("matches both date-based and timed readonly calendar markers", () => {

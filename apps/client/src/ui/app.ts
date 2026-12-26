@@ -2,7 +2,9 @@ import { ConflictError, InpaceApiClient, OfflineError, UnauthorizedError } from 
 import {
   hasSavedConnectionConfig,
   loadConnectionConfig,
+  loadFocusedSmallTaskId,
   saveConnectionConfig,
+  saveFocusedSmallTaskId,
   type ClientConnectionConfig,
 } from "../platform/config";
 import { TauriAndroidNotificationBridge } from "../platform/notifications";
@@ -16,7 +18,7 @@ import type {
   UiContext,
 } from "./context";
 import { formatErrorToast, showCalendarConflictSheet } from "./context";
-import { describeIntervalTarget, esc } from "./format";
+import { describeIntervalTarget, esc, findTaskById, fmtTaskSchedule } from "./format";
 import { formatProjectedDigits, renderHomeView } from "./homeView";
 import { renderMoreView } from "./moreView";
 import { RecordsController } from "./recordsView";
@@ -36,8 +38,9 @@ export class InpaceApp {
 
   private root: HTMLElement;
   private tab: MainTab = "home";
-  private tasksSeg: TasksSegment = "small";
+  private tasksSeg: TasksSegment = "calendar";
   private moreSeg: MoreSegment = "tools";
+  private focusedSmallTaskId: string | null = loadFocusedSmallTaskId();
   private tasks = new TasksController();
   private records = new RecordsController();
 
@@ -105,8 +108,8 @@ export class InpaceApp {
 
           <section class="view" id="view-tasks">
             <div class="seg" id="tSeg">
-              <button class="is-active" data-s="small" type="button">零碎待办</button>
-              <button data-s="calendar" type="button">日历</button>
+              <button class="is-active" data-s="calendar" type="button">日历</button>
+              <button data-s="small" type="button">零碎待办</button>
               <button data-s="all" type="button">全部任务</button>
               <button data-s="repeat" type="button">重复任务</button>
             </div>
@@ -262,6 +265,10 @@ export class InpaceApp {
       openRepeatingEditor: (rep) => openRepeatingEditorSheet(this.ctx(), rep),
       openNoteEditor: (note) => openNoteEditorSheet(this.ctx(), note),
       openShortcutEditor: (sc) => openShortcutEditorSheet(this.ctx(), sc),
+      getFocusedSmallTaskId: () => this.focusedSmallTaskId,
+      setFocusedSmallTaskId: (taskId) => this.setFocusedSmallTaskId(taskId),
+      openSmallTaskPicker: (opts) => this.openSmallTaskPicker(opts),
+      startSmallTaskFocus: (taskId, jumpHome) => this.startSmallTaskFocus(taskId, jumpHome),
       refreshRecordsView: (opts) => {
         this.syncRangeBar();
         void this.records.render(
@@ -273,6 +280,133 @@ export class InpaceApp {
         );
       },
     };
+  }
+
+  private setFocusedSmallTaskId(taskId: string | null): void {
+    this.focusedSmallTaskId = taskId;
+    saveFocusedSmallTaskId(taskId);
+    if (this.tab === "home") {
+      renderHomeView(this.homeEl, this.ctx());
+    }
+  }
+
+  private async startSmallTaskFocus(taskId: string, jumpHome = false): Promise<void> {
+    const snap = this.store.getState().snapshot;
+    if (!snap) return;
+    const task = findTaskById(snap, taskId);
+    if (!task) return;
+
+    this.focusedSmallTaskId = task.id;
+    saveFocusedSmallTaskId(task.id);
+
+    const active = snap.active.interval;
+    if (active.target.kind === "small_tasks") {
+      if (active.note.trim() !== task.title) {
+        await this.runWrite(
+          () => this.store.updateIntervalNote(active.id, task.title),
+          `当前处理：${task.title}`,
+        );
+      } else {
+        this.toast(`当前处理：${task.title}`);
+        this.renderCurrentTab();
+      }
+    } else {
+      await this.runWrite(
+        () => this.store.switchToSmallTasks({ note: task.title }),
+        `已开始处理：${task.title}`,
+      );
+    }
+
+    if (jumpHome) {
+      this.switchTab("home");
+    } else if (this.tab === "home") {
+      renderHomeView(this.homeEl, this.ctx());
+    }
+  }
+
+  private openSmallTaskPicker(
+    opts: { switchIfNotActive?: boolean; jumpHome?: boolean } = {},
+  ): void {
+    const snap = this.store.getState().snapshot;
+    if (!snap) return;
+    const tz = snap.settings.timezone;
+    const todayIso = snap.logical_date;
+    const active = snap.active.interval;
+    const isSmallActive = active.target.kind === "small_tasks";
+
+    const todaySmall = snap.small_tasks;
+    const upcomingSmall = snap.other_tasks.filter(
+      (tv) => tv.task.status === "open" && !tv.task.is_important,
+    );
+    const list = todaySmall.length > 0 ? todaySmall : upcomingSmall;
+    const curId = this.focusedSmallTaskId;
+
+    const renderOpt = (tv: (typeof list)[number]) => {
+      const t = tv.task;
+      const sel = t.id === curId || (!curId && isSmallActive && active.note.trim() === t.title);
+      const sched = fmtTaskSchedule(t, tz, todayIso);
+      return `
+        <button class="sheet-opt ${sel ? "is-sel" : ""}" data-sm-pick="${esc(t.id)}" type="button" data-w="1">
+          <div style="min-width:0;">
+            <div style="font-weight:${sel ? "600" : "500"}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(t.title)}</div>
+            ${
+              sched || t.source.kind === "calendar"
+                ? `<div class="task-sub" style="margin-top:3px;">
+                    ${sched ? `<span>${esc(sched)}</span>` : ""}
+                    ${t.source.kind === "calendar" ? `<span class="badge badge--mist">日历</span>` : ""}
+                  </div>`
+                : ""
+            }
+          </div>
+          <span style="flex-shrink:0;">${sel ? "✓" : "▶"}</span>
+        </button>
+      `;
+    };
+
+    this.openSheet(
+      "选择当前处理的零碎待办",
+      `
+        <div class="sec-sub" style="margin:-6px 0 12px;">
+          时间记在「零碎待办」名下，主页只聚焦你选中的这一条。
+        </div>
+        ${
+          list.length
+            ? list.map(renderOpt).join("")
+            : `<div class="card-list glass" style="margin-bottom:12px;"><div class="empty-row">当前暂无待处理的零碎待办</div></div>`
+        }
+        <div style="display:flex; gap:8px; margin-top:10px;">
+          ${
+            !isSmallActive && opts.switchIfNotActive
+              ? `<button class="btn-glass" id="smPickBare" type="button" data-w="1" style="flex:1;">暂不指定，直接计时</button>`
+              : ""
+          }
+          <button class="btn-fill" id="smPickNew" type="button" data-w="1" style="flex:1;">+ 记一条零碎待办</button>
+        </div>
+      `,
+      (body) => {
+        body.querySelectorAll<HTMLButtonElement>("[data-sm-pick]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.dataset.smPick!;
+            this.closeSheet();
+            void this.startSmallTaskFocus(id, opts.jumpHome ?? false);
+          });
+        });
+
+        body.querySelector("#smPickBare")?.addEventListener("click", () => {
+          this.closeSheet();
+          this.setFocusedSmallTaskId(null);
+          void this.runWrite(() => this.store.switchToSmallTasks(), "已切入：零碎待办");
+          if (opts.jumpHome) this.switchTab("home");
+        });
+
+        body.querySelector("#smPickNew")?.addEventListener("click", () => {
+          openTaskEditorSheet(this.ctx(), {
+            defaultQueue: { kind: "today" },
+            defaultImportant: false,
+          });
+        });
+      },
+    );
   }
 
   private switchTasksSegment(segment: TasksSegment): void {

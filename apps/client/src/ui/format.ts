@@ -271,10 +271,14 @@ export function repeatingMatchesDate(rep: Repeating, isoDate: string): boolean {
   }
 }
 
-export function fmtShortMonthDay(isoDate: string): string {
+export function fmtShortMonthDay(isoDate: string, todayIso?: string): string {
   const parts = isoDate.split("-").map(Number);
   if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return isoDate;
-  return `${parts[1]}月${parts[2]}日`;
+  const [y, m, d] = parts;
+  if (todayIso && todayIso.slice(0, 4) !== String(y)) {
+    return `${y}年${m}月${d}日`;
+  }
+  return `${m}月${d}日`;
 }
 
 export function fmtTaskSchedule(
@@ -285,7 +289,7 @@ export function fmtTaskSchedule(
   const tz = timeZone || "UTC";
   const prefixDate = (iso: string): string => {
     if (todayIso && iso === todayIso) return "";
-    return `${fmtShortMonthDay(iso)} `;
+    return `${fmtShortMonthDay(iso, todayIso)} `;
   };
 
   if (task.start_at_ms !== null && task.end_at_ms !== null && !task.all_day) {
@@ -301,12 +305,12 @@ export function fmtTaskSchedule(
     return `${prefixDate(iso)}截止 ${fmtHHMM(task.due_at_ms, tz)}`;
   }
   if (task.due_date) {
-    const label = fmtShortMonthDay(task.due_date);
+    const label = fmtShortMonthDay(task.due_date, todayIso);
     return task.all_day ? `${label} · 全天` : label;
   }
   if (task.start_at_ms !== null && task.all_day) {
     const iso = civilDateOfMs(task.start_at_ms, tz);
-    return `${fmtShortMonthDay(iso)} · 全天`;
+    return `${fmtShortMonthDay(iso, todayIso)} · 全天`;
   }
   return null;
 }
