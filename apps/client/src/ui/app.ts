@@ -1,4 +1,4 @@
-import { ConflictError, InpaceApiClient, OfflineError, UnauthorizedError } from "../api/client";
+import { ConflictError, InpaceApiClient, UnauthorizedError } from "../api/client";
 import wallpaperUrl from "../assets/wallpaper.webp";
 import { syncAndroidKeepAlive } from "../platform/androidBackground";
 import {
@@ -11,6 +11,7 @@ import {
 } from "../platform/config";
 import { TauriAndroidNotificationBridge } from "../platform/notifications";
 import { InpaceStore, type InpaceStoreState } from "../store/inpaceStore";
+import { clearCachedSnapshot } from "../store/optimistic";
 import type {
   MainTab,
   MoreSegment,
@@ -33,6 +34,7 @@ import {
   openTaskEditorSheet,
 } from "./sheets";
 import { TasksController } from "./tasksView";
+import type { SnapshotResponse } from "../types/inpace";
 
 export class InpaceApp {
   readonly store: InpaceStore;
@@ -51,6 +53,9 @@ export class InpaceApp {
   private lastDigitText = "";
   private overdueAnnouncedIntervalId: string | null = null;
   private lastRenderedVersion = -1;
+  private lastRenderedSnap: SnapshotResponse | null = null;
+  private lastKeepAliveKey = "";
+  private lastSettingsMetaKey = "";
   private sheetOpen = false;
   private pickerOpen = false;
   private setupOpen = false;
@@ -235,6 +240,9 @@ export class InpaceApp {
   }
 
   async configure(config: ClientConnectionConfig): Promise<void> {
+    if (this.api.getBaseUrl() !== config.serverUrl.replace(/\/+$/, "")) {
+      clearCachedSnapshot();
+    }
     saveConnectionConfig(config);
     this.api.setConfig(config.serverUrl, config.token);
     this.records.invalidateCaches();
@@ -304,29 +312,23 @@ export class InpaceApp {
     saveFocusedSmallTaskId(task.id);
 
     const active = snap.active.interval;
+    if (jumpHome) {
+      this.switchTab("home");
+    }
+
     if (active.target.kind === "small_tasks") {
       if (active.note.trim() !== task.title) {
-        await this.runWrite(
-          () => this.store.updateIntervalNote(active.id, task.title),
-          `当前处理：${task.title}`,
-        );
+        await this.runWrite(() => this.store.updateIntervalNote(active.id, task.title));
       } else {
-        this.toast(`当前处理：${task.title}`);
         this.renderCurrentTab();
       }
     } else {
-      await this.runWrite(
-        () => this.store.switchToSmallTasks({ note: task.title }),
-        `已开始处理：${task.title}`,
-      );
+      await this.runWrite(() => this.store.switchToSmallTasks({ note: task.title }));
     }
 
     const latest = this.store.getState();
     syncAndroidKeepAlive(latest.snapshot, latest.clockOffsetMs, this.focusedSmallTaskId);
-
-    if (jumpHome) {
-      this.switchTab("home");
-    } else if (this.tab === "home") {
+    if (this.tab === "home") {
       renderHomeView(this.homeEl, this.ctx());
     }
   }
@@ -402,7 +404,7 @@ export class InpaceApp {
         body.querySelector("#smPickBare")?.addEventListener("click", () => {
           this.closeSheet();
           this.setFocusedSmallTaskId(null);
-          void this.runWrite(() => this.store.switchToSmallTasks(), "已切入：零碎待办");
+          void this.runWrite(() => this.store.switchToSmallTasks());
           if (opts.jumpHome) this.switchTab("home");
         });
 
@@ -472,13 +474,10 @@ export class InpaceApp {
       const st = this.store.getState();
       if (st.status === "unauthorized") {
         this.openConnectionSetup("鉴权已失效，请检查访问令牌。");
+      } else if (st.status === "idle") {
+        void this.store.connect().catch((err) => this.toast(formatErrorToast(err)));
       } else {
-        this.toast("正在重连并同步时钟...");
-        if (st.status === "idle") {
-          void this.store.connect().catch((err) => this.toast(formatErrorToast(err)));
-        } else {
-          this.store.handleResume(true);
-        }
+        this.store.handleResume(true);
       }
     });
 
@@ -503,7 +502,7 @@ export class InpaceApp {
       }
     });
 
-    // Network & Android foreground lifecycle hooks for automatic reconnect.
+    // Network & Android foreground lifecycle hooks for automatic silent reconnect.
     window.addEventListener("online", () => {
       this.renderBanner(this.store.getState());
       this.store.handleResume(true);
@@ -539,37 +538,52 @@ export class InpaceApp {
       this.lastRenderedVersion = snap.state_version;
       this.records.invalidateCaches();
       this.overdueAnnouncedIntervalId = null;
+    }
+
+    const kaKey = snap
+      ? `${snap.active.interval.id}|${snap.active.interval.time_ms}|${snap.active.interval.note}|${this.focusedSmallTaskId ?? ""}`
+      : "";
+    if (kaKey !== this.lastKeepAliveKey) {
+      this.lastKeepAliveKey = kaKey;
       syncAndroidKeepAlive(snap, state.clockOffsetMs, this.focusedSmallTaskId);
     }
-    this.renderCurrentTab();
+
+    const settingsMetaKey = `${state.streamState}|${state.calendarStatus?.connected ?? ""}|${state.calendarStatus?.last_sync_ms ?? ""}|${state.calendarStatus?.last_error ?? ""}`;
+    const snapChanged = snap !== this.lastRenderedSnap;
+    const settingsMetaChanged =
+      this.tab === "more" &&
+      this.moreSeg === "settings" &&
+      settingsMetaKey !== this.lastSettingsMetaKey;
+
+    if (snapChanged || settingsMetaChanged) {
+      this.lastRenderedSnap = snap;
+      this.lastSettingsMetaKey = settingsMetaKey;
+      this.renderCurrentTab();
+    }
   }
 
   private renderBanner(state: InpaceStoreState): void {
     const navigatorOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-    const isOffline = navigatorOffline || state.status === "offline";
+    const isUnauthorized = state.bannerMode === "unauthorized" || state.status === "unauthorized";
+    const isOfflineBanner = navigatorOffline || state.bannerMode === "offline";
     const isZen = Boolean(state.snapshot?.settings.zen_mode);
 
-    this.shellEl.classList.toggle("is-offline", isOffline || state.status === "unauthorized");
+    // Keep interactive controls responsive during transient SSE reconnects; only lock on OS offline or 401.
+    this.shellEl.classList.toggle("is-offline", navigatorOffline || isUnauthorized);
     this.shellEl.classList.toggle("is-zen", isZen);
 
-    if (state.status === "unauthorized") {
+    if (isUnauthorized) {
       this.connBarEl.className = "conn-bar is-show conn-bar--err";
       this.connTextEl.textContent = "鉴权失效 (401) · 无法同步";
       this.connActionEl.textContent = "去配置";
     } else if (navigatorOffline) {
       this.connBarEl.className = "conn-bar is-show conn-bar--err";
       this.connTextEl.textContent = "网络已离线 · 恢复后自动重连";
-      this.connActionEl.textContent = "重连";
-    } else if (state.status === "offline") {
+      this.connActionEl.textContent = "重试";
+    } else if (isOfflineBanner) {
       this.connBarEl.className = "conn-bar is-show conn-bar--err";
-      this.connTextEl.textContent = state.autoReconnecting
-        ? "连接断开 · 正在自动重连..."
-        : "已离线 · 暂时无法写入";
-      this.connActionEl.textContent = "立即重连";
-    } else if (state.status === "connecting") {
-      this.connBarEl.className = "conn-bar is-show conn-bar--warn";
-      this.connTextEl.textContent = "正在重连并同步...";
-      this.connActionEl.textContent = "刷新";
+      this.connTextEl.textContent = "暂时无法连接服务器 · 后台重连中";
+      this.connActionEl.textContent = "重试";
     } else {
       this.connBarEl.className = "conn-bar";
     }
@@ -616,8 +630,8 @@ export class InpaceApp {
   private canWrite(): boolean {
     const st = this.store.getState();
     const navOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-    if (navOffline || st.status === "offline") {
-      this.toast("当前离线，正在自动重连");
+    if (navOffline) {
+      this.toast("当前网络已离线，请联网后重试");
       return false;
     }
     if (st.status === "unauthorized") {
@@ -634,11 +648,7 @@ export class InpaceApp {
       if (successToast) this.toast(successToast);
       return res;
     } catch (err) {
-      if (err instanceof OfflineError || err instanceof UnauthorizedError) {
-        this.toast(formatErrorToast(err));
-      } else {
-        this.toast(formatErrorToast(err));
-      }
+      this.toast(formatErrorToast(err));
       return null;
     }
   }
@@ -649,9 +659,7 @@ export class InpaceApp {
   ): Promise<void> {
     if (!this.canWrite()) return;
     try {
-      const resp = await this.store.completeTask(taskId, switchToFreeTimeIfActive);
-      const isCal = resp.task.task.source.kind === "calendar";
-      this.toast(isCal ? "已完成（已回写日历）" : `已完成「${resp.task.task.title}」`);
+      await this.store.completeTask(taskId, switchToFreeTimeIfActive);
     } catch (err) {
       if (err instanceof ConflictError && err.code === "calendar_conflict") {
         showCalendarConflictSheet(this.ctx(), err, "确认并勾选完成", async () => {
@@ -666,9 +674,7 @@ export class InpaceApp {
   private async reopenTaskWithConflict(taskId: string): Promise<void> {
     if (!this.canWrite()) return;
     try {
-      const resp = await this.store.reopenTask(taskId);
-      const isCal = resp.task.task.source.kind === "calendar";
-      this.toast(isCal ? "已恢复（已回写日历）" : "已恢复任务");
+      await this.store.reopenTask(taskId);
     } catch (err) {
       if (err instanceof ConflictError && err.code === "calendar_conflict") {
         showCalendarConflictSheet(this.ctx(), err, "确认并重新打开", async () => {

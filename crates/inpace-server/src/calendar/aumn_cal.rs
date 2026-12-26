@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use inpace_core::{
     api::CalendarSyncStatus,
     ids::{CalendarMarkerId, TaskId},
-    model::{CalendarItemKind, CalendarMarker, TaskStatus},
+    model::{CalendarItemKind, CalendarMarker, TaskSource, TaskStatus},
 };
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -409,6 +409,7 @@ impl AumnCalClient {
         item_kind: CalendarItemKind,
         remote_id: &str,
         remote_version: i64,
+        expected_title: &str,
         action: TaskStatus,
     ) -> Result<WritebackOutcome> {
         if !self.config.enabled {
@@ -454,6 +455,16 @@ impl AumnCalClient {
                         let latest = self
                             .refresh_single_todo(db, local_task_id, remote_id, &auth)
                             .await?;
+                        if let Some(ref tv) = latest
+                            && tv.task.status == action
+                            && tv.task.title == expected_title
+                            && let TaskSource::Calendar { remote_version: latest_ver, .. } = tv.task.source
+                        {
+                            return Ok(WritebackOutcome {
+                                remote_version: latest_ver,
+                                completed_at_ms: tv.task.completed_at_ms,
+                            });
+                        }
                         Err(Error::calendar_conflict(
                             "calendar todo changed remotely (409 Conflict); latest state fetched",
                             latest,
@@ -503,6 +514,16 @@ impl AumnCalClient {
                                 let latest = self
                                     .refresh_single_event(db, local_task_id, remote_id, &auth)
                                     .await?;
+                                if let Some(ref tv) = latest
+                                    && tv.task.status == TaskStatus::Dismissed
+                                    && tv.task.title == expected_title
+                                    && let TaskSource::Calendar { remote_version: latest_ver, .. } = tv.task.source
+                                {
+                                    return Ok(WritebackOutcome {
+                                        remote_version: latest_ver,
+                                        completed_at_ms: None,
+                                    });
+                                }
                                 Err(Error::calendar_conflict(
                                     "calendar event changed remotely (409 Conflict); latest state fetched",
                                     latest,

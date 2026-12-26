@@ -93,18 +93,19 @@ export class TasksController {
           : q === "someday"
             ? ({ kind: "someday" } as const)
             : ({ kind: "tomorrow" } as const);
-      const label = q === "today" ? "今天" : q === "someday" ? "将来" : "明天";
-      const ok = await ctx.runWrite(
-        () =>
-          ctx.store.createTask({
-            title,
-            queue,
-            is_important: isImportantDefault,
-          }),
-        `已记入「${label}」`,
+      inp.value = "";
+      const ok = await ctx.runWrite(() =>
+        ctx.store.createTask({
+          title,
+          queue,
+          is_important: isImportantDefault,
+        }),
       );
-      if (ok) {
-        inp.value = "";
+      if (!ok) {
+        const curInp = container.querySelector<HTMLInputElement>("#tQuickInp");
+        if (curInp && !curInp.value) {
+          curInp.value = title;
+        }
       }
     };
 
@@ -148,6 +149,14 @@ export class TasksController {
       return;
     }
 
+    // Preserve active Brain-Dump input value & caret across silent background reconciles.
+    const prevQuick = container.querySelector<HTMLInputElement>("#tQuickInp");
+    const savedQuickVal = prevQuick?.value ?? "";
+    const wasQuickFocused =
+      typeof document !== "undefined" && prevQuick !== null && document.activeElement === prevQuick;
+    const savedSelStart = wasQuickFocused ? prevQuick.selectionStart : null;
+    const savedSelEnd = wasQuickFocused ? prevQuick.selectionEnd : null;
+
     this.ensureDateDefaults(snap);
 
     if (segment === "calendar") {
@@ -158,6 +167,23 @@ export class TasksController {
       this.renderAllTasks(container, snap, ctx);
     } else {
       this.renderRepeatings(container, snap, ctx);
+    }
+
+    if (savedQuickVal || wasQuickFocused) {
+      const nextQuick = container.querySelector<HTMLInputElement>("#tQuickInp");
+      if (nextQuick) {
+        if (savedQuickVal) nextQuick.value = savedQuickVal;
+        if (wasQuickFocused) {
+          nextQuick.focus({ preventScroll: true });
+          if (savedSelStart !== null && savedSelEnd !== null) {
+            try {
+              nextQuick.setSelectionRange(savedSelStart, savedSelEnd);
+            } catch {
+              // Ignore selection range errors on unsupported inputs.
+            }
+          }
+        }
+      }
     }
   }
 
@@ -231,7 +257,7 @@ export class TasksController {
       if (combined.length > 0) {
         ctx.openSmallTaskPicker({ switchIfNotActive: true, jumpHome: true });
       } else {
-        void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已切入：零碎待办");
+        void ctx.runWrite(() => ctx.store.switchToSmallTasks());
         ctx.switchTab("home");
       }
     });
@@ -267,10 +293,7 @@ export class TasksController {
     container.querySelectorAll<HTMLButtonElement>("[data-sp]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.sp!;
-        void ctx.runWrite(
-          () => ctx.store.updateTask(id, { is_important: true }),
-          "已置顶到主页今日任务",
-        );
+        void ctx.runWrite(() => ctx.store.updateTask(id, { is_important: true }));
       });
     });
 
@@ -912,10 +935,7 @@ export class TasksController {
       btn.addEventListener("click", () => {
         const id = btn.dataset.mv!;
         const to = btn.dataset.mvTo === "today" ? "today" : "tomorrow";
-        void ctx.runWrite(
-          () => ctx.store.updateTask(id, { queue: { kind: to } }),
-          to === "today" ? "已移入「今天」" : "已推迟到「明天」",
-        );
+        void ctx.runWrite(() => ctx.store.updateTask(id, { queue: { kind: to } }));
       });
     });
     container.querySelectorAll<HTMLButtonElement>("[data-ae]").forEach((btn) => {

@@ -743,6 +743,20 @@ async fn aumn_cal_sync_filtering_routing_and_conflict_writeback() {
     assert_eq!(mock_state.lock().unwrap().todo_status, "done");
     assert_eq!(mock_state.lock().unwrap().todo_version, 2);
 
+    // 4b. Duplicate complete tap must succeed idempotently (200 OK, zero 409 conflict, no redundant writeback).
+    let (st, done_again) = send_json(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{todo_task_id}/complete"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let done2: TaskMutationResponse = serde_json::from_value(done_again).unwrap();
+    assert_eq!(done2.task.task.status, TaskStatus::Completed);
+    assert_eq!(mock_state.lock().unwrap().todo_version, 2);
+
     // 5. Simulate concurrent remote edit on aumn-cal (version -> 3, title changed).
     {
         let mut s = mock_state.lock().unwrap();

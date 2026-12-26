@@ -989,6 +989,52 @@ async fn apply_task_status_action(
         .run(move |d| d.read(|conn| tasks::get(conn, &id_for_read)))
         .await?;
 
+    // Idempotent fast path: if the task is already in `target_status` (e.g. duplicate tap or concurrent client),
+    // skip remote calendar writeback completely so double-clicks never cause spurious 409 conflicts.
+    if existing.status == target_status {
+        let id_for_view = id.clone();
+        let switch_free = req.switch_to_free_time_if_active && target_status != TaskStatus::Open;
+        let (state_version, server_now_ms, task) = state
+            .db
+            .run(move |d| {
+                if switch_free {
+                    let (ver, ts, _, tv) = d.write_if_changed("task_idempotent_switch", |tx, now| {
+                        let mut changed = false;
+                        if let Ok(active) = intervals::get_active(tx)
+                            && matches!(&active.target, IntervalTarget::Task { task_id } if task_id == &id_for_view)
+                        {
+                            let switch_req = SwitchRequest {
+                                target: SwitchTarget::FreeTime,
+                                duration_secs: None,
+                                timer_state: None,
+                                note: None,
+                                resume_paused: false,
+                                expected_state_version: None,
+                            };
+                            intervals::switch(tx, &switch_req, now, &actor.name)?;
+                            changed = true;
+                        }
+                        let tv = tasks::view_single(tx, &id_for_view, now)?;
+                        Ok((changed, tv))
+                    })?;
+                    Ok((ver, ts, tv))
+                } else {
+                    let ts = db::now_ms();
+                    d.read(|conn| {
+                        let ver = db::read_state_version(conn)?;
+                        let tv = tasks::view_single(conn, &id_for_view, ts)?;
+                        Ok((ver, ts, tv))
+                    })
+                }
+            })
+            .await?;
+        return Ok(Json(TaskMutationResponse {
+            state_version,
+            server_now_ms,
+            task,
+        }));
+    }
+
     // If this task came from `aumn-cal`, perform optimistic-locked writeback first.
     let (updated_remote_version, remote_completed_at) = match &existing.source {
         TaskSource::Calendar {
@@ -1006,6 +1052,7 @@ async fn apply_task_status_action(
                     *item_kind,
                     remote_id,
                     *remote_version,
+                    &existing.title,
                     target_status,
                 )
                 .await?;

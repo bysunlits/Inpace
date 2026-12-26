@@ -492,10 +492,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
 
   // --- Wire Events ---
   container.querySelector("#zenBtn")?.addEventListener("click", () => {
-    void ctx.runWrite(
-      () => ctx.store.patchSettings({ zen_mode: !snap.settings.zen_mode }),
-      snap.settings.zen_mode ? "已退出极简模式" : "已开启极简模式",
-    );
+    void ctx.runWrite(() => ctx.store.patchSettings({ zen_mode: !snap.settings.zen_mode }));
   });
 
   // Start-time backdate sheet ("忘切补救")
@@ -509,42 +506,35 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
     if (!ctx.canWrite()) return;
     const tgt = active.target;
     if (tgt.kind === "goal") {
-      void ctx.runWrite(() => ctx.store.switchToGoal(tgt.goal_id), `重新开始：${targetMeta.title}`);
+      void ctx.runWrite(() => ctx.store.switchToGoal(tgt.goal_id));
     } else if (tgt.kind === "task") {
-      void ctx.runWrite(
-        () => ctx.store.switchToTask(tgt.task_id, { resume_paused: false }),
-        `重新开始：${targetMeta.title}`,
-      );
+      void ctx.runWrite(() => ctx.store.switchToTask(tgt.task_id, { resume_paused: false }));
     } else if (tgt.kind === "small_tasks") {
-      void ctx.runWrite(
-        () => ctx.store.switchToSmallTasks({ note: active.note || undefined }),
-        "已重新开始零碎待办计时",
+      void ctx.runWrite(() =>
+        ctx.store.switchToSmallTasks({ note: active.note || undefined }),
       );
     } else if (tgt.kind === "break") {
       const pt = tgt.paused.target;
       if (pt.kind === "goal") {
-        void ctx.runWrite(() => ctx.store.switchToGoal(pt.goal_id), "已开启新一轮专注");
+        void ctx.runWrite(() => ctx.store.switchToGoal(pt.goal_id));
       } else if (pt.kind === "task") {
-        void ctx.runWrite(
-          () => ctx.store.switchToTask(pt.task_id, { resume_paused: false }),
-          "已开启新一轮任务计时",
-        );
+        void ctx.runWrite(() => ctx.store.switchToTask(pt.task_id, { resume_paused: false }));
       } else if (pt.kind === "small_tasks") {
-        void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已开启新一轮零碎待办");
+        void ctx.runWrite(() => ctx.store.switchToSmallTasks());
       }
     }
   });
 
   container.querySelector("#hClock")?.addEventListener("click", () => {
     if (isBreak) {
-      void ctx.runWrite(() => ctx.store.resumeBreak(), "已恢复原任务进度");
+      void ctx.runWrite(() => ctx.store.resumeBreak());
     } else {
-      void ctx.runWrite(() => ctx.store.startBreak(), "进入休息");
+      void ctx.runWrite(() => ctx.store.startBreak());
     }
   });
 
   container.querySelector("#hFree")?.addEventListener("click", () => {
-    void ctx.runWrite(() => ctx.store.switchToFreeTime(), "已切换到自由时间");
+    void ctx.runWrite(() => ctx.store.switchToFreeTime());
   });
 
   container.querySelector("#hTaskDone")?.addEventListener("click", () => {
@@ -672,7 +662,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       if ((e.target as HTMLElement).closest("[data-gm], [data-gc-inc]")) return;
       const id = el.dataset.tile!;
       if (id === "sys_free") {
-        void ctx.runWrite(() => ctx.store.switchToFreeTime(), "已切换到自由时间");
+        void ctx.runWrite(() => ctx.store.switchToFreeTime());
         return;
       }
       const gv = snap.goals.find((g) => g.goal.id === id);
@@ -698,25 +688,23 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
               b.addEventListener("click", () => {
                 ctx.closeSheet();
                 const mins = Number(b.dataset.pm) || 25;
-                void ctx.runWrite(
-                  () => ctx.store.switchToGoal(gv.goal.id, { duration_secs: mins * 60 }),
-                  `已开始：${gv.goal.name}（${mins} 分钟）`,
+                void ctx.runWrite(() =>
+                  ctx.store.switchToGoal(gv.goal.id, { duration_secs: mins * 60 }),
                 );
               });
             });
             body.querySelector("#cmGo")?.addEventListener("click", () => {
               const mins = Math.max(1, Number(body.querySelector<HTMLInputElement>("#cmInp")!.value) || 25);
               ctx.closeSheet();
-              void ctx.runWrite(
-                () => ctx.store.switchToGoal(gv.goal.id, { duration_secs: mins * 60 }),
-                `已开始：${gv.goal.name}（${mins} 分钟）`,
+              void ctx.runWrite(() =>
+                ctx.store.switchToGoal(gv.goal.id, { duration_secs: mins * 60 }),
               );
             });
           },
         );
         return;
       }
-      void ctx.runWrite(() => ctx.store.switchToGoal(gv.goal.id), `已开始：${gv.goal.name}`);
+      void ctx.runWrite(() => ctx.store.switchToGoal(gv.goal.id));
     });
   });
 
@@ -750,15 +738,15 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
         (body) => {
           body.querySelector("#gmDone")?.addEventListener("click", async () => {
             ctx.closeSheet();
-            await ctx.runWrite(() => ctx.store.overrideGoal(gv.goal.id, true), "已标记今日完成");
+            await ctx.runWrite(() => ctx.store.overrideGoal(gv.goal.id, true));
           });
           body.querySelector("#gmUndone")?.addEventListener("click", async () => {
             ctx.closeSheet();
-            await ctx.runWrite(() => ctx.store.overrideGoal(gv.goal.id, false), "已标记未完成");
+            await ctx.runWrite(() => ctx.store.overrideGoal(gv.goal.id, false));
           });
           body.querySelector("#gmAuto")?.addEventListener("click", async () => {
             ctx.closeSheet();
-            await ctx.runWrite(() => ctx.store.overrideGoal(gv.goal.id, null), "已恢复自动统计");
+            await ctx.runWrite(() => ctx.store.overrideGoal(gv.goal.id, null));
           });
           body.querySelector("#gmCntPlus")?.addEventListener("click", async () => {
             ctx.closeSheet();
@@ -784,7 +772,7 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
     if (snap.small_tasks.length > 0) {
       ctx.openSmallTaskPicker({ switchIfNotActive: true, jumpHome: false });
     } else {
-      void ctx.runWrite(() => ctx.store.switchToSmallTasks(), "已切入：零碎待办");
+      void ctx.runWrite(() => ctx.store.switchToSmallTasks());
     }
   });
 
@@ -803,29 +791,23 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
       (body) => {
         body.querySelector("#smDone")?.addEventListener("click", async () => {
           ctx.closeSheet();
-          await ctx.runWrite(() => ctx.store.overrideSmallTasks(true), "已标记今日零碎待办完成");
+          await ctx.runWrite(() => ctx.store.overrideSmallTasks(true));
         });
         body.querySelector("#smUndone")?.addEventListener("click", async () => {
           ctx.closeSheet();
-          await ctx.runWrite(() => ctx.store.overrideSmallTasks(false), "已标记零碎待办未完成");
+          await ctx.runWrite(() => ctx.store.overrideSmallTasks(false));
         });
         body.querySelector("#smAuto")?.addEventListener("click", async () => {
           ctx.closeSheet();
-          await ctx.runWrite(() => ctx.store.overrideSmallTasks(null), "已恢复自动判定");
+          await ctx.runWrite(() => ctx.store.overrideSmallTasks(null));
         });
         body.querySelector("#smGoal30")?.addEventListener("click", async () => {
           ctx.closeSheet();
-          await ctx.runWrite(
-            () => ctx.store.patchSettings({ small_tasks_daily_goal_secs: 1800 }),
-            "零碎待办每日目标已设为 30 分钟",
-          );
+          await ctx.runWrite(() => ctx.store.patchSettings({ small_tasks_daily_goal_secs: 1800 }));
         });
         body.querySelector("#smGoalOff")?.addEventListener("click", async () => {
           ctx.closeSheet();
-          await ctx.runWrite(
-            () => ctx.store.patchSettings({ small_tasks_daily_goal_secs: null }),
-            "已取消零碎待办每日目标",
-          );
+          await ctx.runWrite(() => ctx.store.patchSettings({ small_tasks_daily_goal_secs: null }));
         });
       },
     );
@@ -861,23 +843,17 @@ export function renderHomeView(container: HTMLElement, ctx: UiContext): void {
           (body) => {
             body.querySelector("#trResume")?.addEventListener("click", () => {
               ctx.closeSheet();
-              void ctx.runWrite(
-                () => ctx.store.switchToTask(t.id, { resume_paused: true }),
-                `已恢复：${t.title}`,
-              );
+              void ctx.runWrite(() => ctx.store.switchToTask(t.id, { resume_paused: true }));
             });
             body.querySelector("#trFresh")?.addEventListener("click", () => {
               ctx.closeSheet();
-              void ctx.runWrite(
-                () => ctx.store.switchToTask(t.id, { resume_paused: false }),
-                `已开始：${t.title}`,
-              );
+              void ctx.runWrite(() => ctx.store.switchToTask(t.id, { resume_paused: false }));
             });
           },
         );
         return;
       }
-      void ctx.runWrite(() => ctx.store.switchToTask(t.id), `已开始：${t.title}`);
+      void ctx.runWrite(() => ctx.store.switchToTask(t.id));
     });
   });
 
