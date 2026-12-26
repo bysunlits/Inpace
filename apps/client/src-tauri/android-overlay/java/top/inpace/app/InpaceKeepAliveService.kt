@@ -191,7 +191,8 @@ class InpaceKeepAliveService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_inpace)
+            .setColor(0xFF6AD6A8.toInt())
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)

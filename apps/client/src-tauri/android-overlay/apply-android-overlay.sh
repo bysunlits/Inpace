@@ -21,4 +21,11 @@ cp "${SCRIPT_DIR}/AndroidManifest.xml" "${MAIN_DIR}/AndroidManifest.xml"
 mkdir -p "${MAIN_DIR}/java/top/inpace/app"
 cp "${SCRIPT_DIR}/java/top/inpace/app/"*.kt "${MAIN_DIR}/java/top/inpace/app/"
 
+# Replace default Tauri/Android template launcher icons with Inpace Adaptive Icon & status-bar vector assets.
+if [ -d "${SCRIPT_DIR}/res" ]; then
+  rm -f "${MAIN_DIR}/res/drawable-v24/ic_launcher_foreground.xml"
+  rmdir "${MAIN_DIR}/res/drawable-v24" 2>/dev/null || true
+  cp -R "${SCRIPT_DIR}/res/." "${MAIN_DIR}/res/"
+fi
+
 echo "Applied Inpace Android overlay to ${GEN_APP}"
